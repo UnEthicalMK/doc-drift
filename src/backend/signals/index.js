@@ -1,8 +1,12 @@
-// Drift signals: compare a page against the Jira issues it references and
-// decide whether the page is likely out of date. Placeholder until the signal
-// rules from the spec are implemented.
-
-/** @returns {{ level: 'unknown', reasons: string[] }} */
-export function evaluateDrift() {
-  return { level: 'unknown', reasons: [] };
-}
+// Drift signals: compare a page against the Jira issues and incidents it
+// references and decide whether the page is likely out of date.
+export {
+  scorePage,
+  collectEvidence,
+  colourFor,
+  badgeLabel,
+  parseTimestamp,
+  formatDay,
+  DEFAULT_POINTS,
+  IGNORE_LABEL,
+} from './score.js';
