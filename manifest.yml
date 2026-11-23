@@ -1,0 +1,101 @@
+modules:
+  confluence:contentBylineItem:
+    - key: doc-drift-byline
+      resource: byline
+      resolver:
+        function: resolver
+      render: native
+      title: Doc Drift
+      tooltip: Is this page still in sync with Jira?
+      dynamicProperties:
+        function: byline-props
+  confluence:spacePage:
+    - key: doc-drift-dashboard
+      resource: dashboard
+      resolver:
+        function: resolver
+      render: native
+      title: Doc Drift
+      route: doc-drift
+  confluence:globalSettings:
+    - key: doc-drift-settings
+      resource: settings
+      resolver:
+        function: resolver
+      render: native
+      title: Doc Drift settings
+  jira:issuePanel:
+    - key: doc-drift-issue-panel
+      resource: issue-panel
+      resolver:
+        function: resolver
+      render: native
+      title: Doc Drift
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  scheduledTrigger:
+    - key: doc-drift-nightly
+      function: nightly-scan
+      interval: day
+  trigger:
+    - key: doc-drift-confluence-page-events
+      function: on-confluence-page
+      events:
+        - avi:confluence:created:page
+        - avi:confluence:updated:page
+    - key: doc-drift-jira-issue-events
+      function: on-jira-issue
+      events:
+        - avi:jira:updated:issue
+      filter:
+        ignoreSelf: true
+  consumer:
+    - key: doc-drift-scan-consumer
+      queue: doc-drift-scan
+      resolver:
+        function: scan-consumer
+        method: scan-page
+  sql:
+    - key: main
+      engine: mysql
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: byline-props
+      handler: index.bylineProps
+    - key: nightly-scan
+      handler: index.nightlyScan
+    - key: on-confluence-page
+      handler: index.onConfluencePage
+    - key: on-jira-issue
+      handler: index.onJiraIssue
+    - key: scan-consumer
+      handler: index.scanConsumer
+resources:
+  - key: byline
+    path: src/frontend/byline/index.jsx
+  - key: dashboard
+    path: src/frontend/dashboard/index.jsx
+  - key: settings
+    path: src/frontend/settings/index.jsx
+  - key: issue-panel
+    path: src/frontend/issuePanel/index.jsx
+permissions:
+  scopes:
+    - read:confluence-content.summary
+    - read:page:confluence
+    - read:jira-work
+    - read:graph:page:confluence
+    - read:graph:user:atlassian
+    - read:graph:team:atlassian
+    - storage:app
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/33e3ffe8-3d6f-45ca-bb3d-c673eebffdd6
+  compatibility:
+    confluence:
+      required: true
+    jira:
+      required: false

@@ -1,0 +1,29 @@
+# Dependencies and build output
+node_modules/
+dist/
+
+# Forge local state
+/.forge/
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+logs/
+
+# Web trigger URLs or other private endpoints (never commit)
+.webtrigger-url
+*.url
+
+# Test reports
+TEST*.xml
+coverage/
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

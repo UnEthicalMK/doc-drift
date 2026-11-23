@@ -1,0 +1,22 @@
+{
+  "name": "doc-drift",
+  "version": "0.1.0",
+  "main": "index.js",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "lint": "eslint src/**/*",
+    "test": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test \"test/**/*.test.js\""
+  },
+  "devDependencies": {
+    "eslint": "^8.56.0",
+    "eslint-plugin-react-hooks": "^4.6.0"
+  },
+  "dependencies": {
+    "@forge/bridge": "7.4.0-next.4",
+    "@forge/react": "12.6.0-next.2",
+    "@forge/resolver": "2.0.2",
+    "react": "^18.2.0"
+  },
+  "description": "Forge app that flags Confluence docs drifting out of sync with Jira"
+}
