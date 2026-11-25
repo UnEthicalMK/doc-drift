@@ -33,12 +33,38 @@ const App = () => {
     load();
   }, []);
 
+  const wait = (s) => new Promise((resolve) => setTimeout(resolve, Math.min(30, s) * 1000));
+
+  // Scans the space as the signed-in admin, one short resolver call at a time.
+  const scanAsUser = async (total) => {
+    let runId = null;
+    let cursor = null;
+    const started = Date.now();
+    setNotice(`Scanning as you: 0 of ${total} pages...`);
+    for (let step = 0; step < 500; step++) {
+      const r = await invoke('scanBatchAsUser', { runId, cursor });
+      if (r?.status === 'error') {
+        setError(r.message);
+        return;
+      }
+      runId = r.runId;
+      cursor = r.cursor;
+      setNotice(`Scanning as you: ${r.processed} of ${r.total} pages${r.retryAfter ? ` (pausing ${Math.min(30, r.retryAfter)} s for Atlassian rate limits)` : '...'}`);
+      if (r.retryAfter) await wait(r.retryAfter);
+      if (r.done) {
+        setNotice(`Scanned ${r.total} of ${r.total} pages in ${Math.round((Date.now() - started) / 1000)} s.`);
+        return;
+      }
+    }
+  };
+
   const scanNow = async () => {
     setBusy(true);
     setError(null);
     try {
       const r = await invoke('scanSpaceNow');
       if (r?.status === 'error') setError(r.message);
+      else if (r?.mode === 'user') await scanAsUser(r.total);
       else setNotice(`Queued ${r.queued} pages for scanning${r.capped ? ' (capped)' : ''}. Refresh in a minute to see results.`);
       await load();
     } catch (e) {
@@ -73,8 +99,14 @@ const App = () => {
         </SectionMessage>
       )}
       {data?.unreadable && (
-        <SectionMessage appearance="warning">
-          <Text>Doc Drift cannot read this space in the background, so pages here are only scanned when someone opens them.</Text>
+        <SectionMessage appearance="warning" title="Doc Drift can't read this space in the background">
+          <Text>
+            Pages here are only checked when someone clicks Rescan now, or when a space admin uses Scan this space now. To let Doc Drift
+            check them automatically, a space admin can:
+          </Text>
+          <Text>1. Open Space settings, then Users (under Space access).</Text>
+          <Text>2. Click Add people and agents and search for Doc Drift.</Text>
+          <Text>3. Choose the role Viewer (can view and comment on content), then click Add and Save.</Text>
         </SectionMessage>
       )}
       {run && (

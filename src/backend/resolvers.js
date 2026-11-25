@@ -2,7 +2,7 @@ import Resolver from '@forge/resolver';
 import { realDeps } from './deps.js';
 import { scanPage } from './scan/index.js';
 import { getStatus, markStillAccurate, undoStillAccurate } from './actions.js';
-import { getDashboard, scanSpaceNow } from './scan/auto.js';
+import { getDashboard, scanSpaceNow, scanBatchAsUser } from './scan/auto.js';
 
 const resolver = new Resolver();
 
@@ -27,5 +27,6 @@ resolver.define('undoStillAccurate', (req) => undoStillAccurate(req, realDeps())
 /** Space dashboard data and "Scan this space now" (space admins only). */
 resolver.define('getDashboard', (req) => getDashboard(req, realDeps()));
 resolver.define('scanSpaceNow', (req) => scanSpaceNow(req, realDeps()));
+resolver.define('scanBatchAsUser', (req) => scanBatchAsUser(req, realDeps()));
 
 export const handler = resolver.getDefinitions();

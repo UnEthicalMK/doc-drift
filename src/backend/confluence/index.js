@@ -39,18 +39,33 @@ export function createConfluenceClient({ request }) {
      * Pages the app cannot see are simply absent from the result.
      * @returns {Promise<{id: string, spaceId: string, version?: {createdAt: string}}[]>}
      */
-    async getPageVersions(pageIds) {
+    async getPageVersions(pageIds, { as = 'app' } = {}) {
       const ids = [...new Set((pageIds ?? []).map(String))].filter((id) => /^\d+$/.test(id));
       const out = [];
+      // `id` accepts at most 250 values (verified: 251 gives HTTP 400 "max allowed: 250");
+      // ids the caller cannot see are simply left out of the results.
       for (let i = 0; i < ids.length; i += PAGE_LIMIT) {
         const chunk = ids.slice(i, i + PAGE_LIMIT);
         const path = `/wiki/api/v2/pages?id=${chunk.map(enc).join(',')}&limit=${PAGE_LIMIT}`;
-        const res = await request({ product: 'confluence', path });
+        const res = await request({ product: 'confluence', as, path });
         if (!res.ok) throw httpError(res, 'Confluence getPageVersions');
         const body = (await readJson(res)) ?? {};
         for (const p of body.results ?? []) out.push({ id: String(p.id), spaceId: p.spaceId, version: p.version });
       }
       return out;
+    },
+
+    /**
+     * Leak guard: which of these page ids the CALLING USER can read, using one
+     * as-user bulk GET per 250 ids. Fails closed (empty set) on errors.
+     * @returns {Promise<Set<string>>}
+     */
+    async readablePageIds(pageIds) {
+      try {
+        return new Set((await client.getPageVersions(pageIds, { as: 'user' })).map((p) => String(p.id)));
+      } catch {
+        return new Set();
+      }
     },
 
     /** One page of spaces, as the app. */
@@ -66,9 +81,9 @@ export function createConfluenceClient({ request }) {
     },
 
     /** One page of current pages in a space (no bodies). */
-    async listPagesPage(spaceId, cursor, { as = 'app' } = {}) {
-      const path =
-        `/wiki/api/v2/spaces/${enc(spaceId)}/pages?status=current&limit=${PAGE_LIMIT}` + (cursor ? `&cursor=${enc(cursor)}` : '');
+    async listPagesPage(spaceId, cursor, { as = 'app', limit = PAGE_LIMIT } = {}) {
+      const n = Math.max(1, Math.min(PAGE_LIMIT, Number(limit) || PAGE_LIMIT));
+      const path = `/wiki/api/v2/spaces/${enc(spaceId)}/pages?status=current&limit=${n}` + (cursor ? `&cursor=${enc(cursor)}` : '');
       const res = await request({ product: 'confluence', as, path });
       if (res.status === 403 || res.status === 404) return { inaccessible: true, pages: [], nextCursor: null };
       if (!res.ok) throw httpError(res, `Confluence listPages ${spaceId}`);

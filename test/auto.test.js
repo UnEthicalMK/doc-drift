@@ -1,6 +1,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  scanBatchAsUser,
   dedupeItems,
   enqueuePages,
   scanBatch,
@@ -47,11 +48,27 @@ function fakeQueue() {
   };
 }
 
-function fakeConfluence({ pages = {}, unreadable = [], rateLimitOn = null, versions = [], spaces = [], spacePages = {}, admin = true } = {}) {
+function fakeConfluence({
+  pages = {},
+  unreadable = [],
+  rateLimitOn = null,
+  versions = [],
+  spaces = [],
+  spacePages = {},
+  admin = true,
+  appSees = true, // false: the app's own listing of a space comes back empty
+  viewerCanRead = null, // null: viewer can read everything; else a list of readable ids
+} = {}) {
   return {
     calls: [],
-    async getPage(id) {
+    readAs: [],
+    adminChecks: 0,
+    async readablePageIds(ids) {
+      return new Set(ids.map(String).filter((id) => viewerCanRead === null || viewerCanRead.includes(id)));
+    },
+    async getPage(id, { as = 'app' } = {}) {
       this.calls.push(id);
+      this.readAs.push(as);
       if (rateLimitOn === String(id)) throw Object.assign(new Error('429'), { status: 429, retryAfter: 30 });
       if (unreadable.includes(String(id))) return { inaccessible: true, status: 404 };
       return { inaccessible: false, page: pages[id] ?? mkPage(id) };
@@ -62,7 +79,8 @@ function fakeConfluence({ pages = {}, unreadable = [], rateLimitOn = null, versi
     async listSpacesPage() {
       return { spaces, nextCursor: null };
     },
-    async listPagesPage(spaceId, cursor) {
+    async listPagesPage(spaceId, cursor, { as = 'app' } = {}) {
+      if (as === 'app' && !appSees) return { inaccessible: false, pages: [], nextCursor: null };
       const pagesList = spacePages[spaceId] ?? [];
       const start = cursor ? Number(cursor) : 0;
       const slice = pagesList.slice(start, start + 3); // 3 per listing page to exercise cursors
@@ -73,7 +91,8 @@ function fakeConfluence({ pages = {}, unreadable = [], rateLimitOn = null, versi
       return (spacePages[spaceId] ?? []).slice(0, maxPages).map((id) => ({ id: String(id) }));
     },
     async canAdministerSpace() {
-      return admin;
+      this.adminChecks++;
+      return typeof admin === 'function' ? admin(this.adminChecks) : admin;
     },
   };
 }
@@ -323,5 +342,110 @@ describe('Scan this space now', () => {
     const d = await getDashboard({ context: ctx }, { confluence: fakeConfluence({ admin: false }), store });
     assert.equal(d.unreadable, true);
     assert.equal(d.canAdmin, false);
+  });
+});
+
+describe('Scan this space now: spaces the app cannot read', () => {
+  const ctx = { extension: { space: { id: 491521, key: 'EO' } }, accountId: '712020:admin' };
+  const ids = (n) => Array.from({ length: n }, (_, i) => String(1000 + i));
+
+  test('switches to a user-driven scan instead of queueing when the app sees nothing', async () => {
+    const queue = fakeQueue();
+    const r = await scanSpaceNow({ context: ctx }, { confluence: fakeConfluence({ spacePages: { 491521: ids(7) }, appSees: false }), store: memoryStore(), queue });
+    assert.deepEqual(r, { status: 'use-user-scan', mode: 'user', total: 7 });
+    assert.equal(queue.pushes.length, 0);
+  });
+
+  test('a space already recorded as unreadable goes straight to the user-driven scan', async () => {
+    const store = memoryStore();
+    await store.recordUnreadable('491521', 'EO');
+    const r = await scanSpaceNow({ context: ctx }, { confluence: fakeConfluence({ spacePages: { 491521: ids(3) } }), store, queue: fakeQueue() });
+    assert.equal(r.mode, 'user');
+  });
+
+  test('scanBatchAsUser walks the space 20 pages per call, as the user, one Jira lookup per call', async () => {
+    const store = memoryStore();
+    const pages = Object.fromEntries(ids(45).map((id) => [id, mkPage(id, ['PLAT-1'])]));
+    const confluence = fakeConfluence({ pages, spacePages: { 491521: ids(45) } });
+    const jira = fakeJira({ issues: [done('PLAT-1', '2026-11-24T10:00:00.000Z')] });
+    const deps = { confluence, jira, store };
+    const steps = [];
+    let payload = {};
+    for (let i = 0; i < 5; i++) {
+      const r = await scanBatchAsUser({ context: ctx, payload }, deps);
+      steps.push([r.processed, r.total, r.done]);
+      if (r.done) break;
+      payload = { runId: r.runId, cursor: r.cursor };
+    }
+    assert.deepEqual(steps, [
+      [20, 45, false],
+      [40, 45, false],
+      [45, 45, true],
+    ]);
+    assert.ok(confluence.readAs.every((a) => a === 'user'));
+    assert.equal(jira.lookups.length, 3);
+    assert.equal(confluence.adminChecks, 3); // re-checked on every call
+    const run = await store.latestRun({ spaceId: '491521' });
+    assert.equal(run.kind, 'space-user');
+    assert.equal(run.queued, 45);
+    assert.equal(run.scanned, 45);
+    assert.equal((await store.getPageResult('1000')).label, 'Drifted: 1 reason');
+    assert.equal(await store.getState(`run:${run.runId}`), null); // id list removed when done
+  });
+
+  test('losing admin rights mid-scan stops the next call', async () => {
+    const confluence = fakeConfluence({ spacePages: { 491521: ids(30) }, admin: (n) => n === 1 });
+    const deps = { confluence, jira: fakeJira(), store: memoryStore() };
+    const first = await scanBatchAsUser({ context: ctx, payload: {} }, deps);
+    const second = await scanBatchAsUser({ context: ctx, payload: { runId: first.runId, cursor: first.cursor } }, deps);
+    assert.equal(second.code, 'not-allowed');
+  });
+
+  test('a run id from another space or a made-up run is rejected', async () => {
+    const store = memoryStore();
+    const deps = { confluence: fakeConfluence({ spacePages: { 491521: ids(30), 777: ids(5) } }), jira: fakeJira(), store };
+    const first = await scanBatchAsUser({ context: ctx, payload: {} }, deps);
+    const other = { extension: { space: { id: 777 } }, accountId: 'x' };
+    assert.equal((await scanBatchAsUser({ context: other, payload: { runId: first.runId, cursor: 20 } }, deps)).code, 'bad-run');
+    assert.equal((await scanBatchAsUser({ context: ctx, payload: { runId: "x'; DROP TABLE pages; --", cursor: 0 } }, deps)).code, 'bad-run');
+  });
+
+  test('stops early to stay under the time limit and resumes where it stopped', async () => {
+    let t = 0;
+    const nowMs = () => (t += 1000); // each read costs ~1 s
+    const deps = { confluence: fakeConfluence({ spacePages: { 491521: ids(20) } }), jira: fakeJira(), store: memoryStore() };
+    const r = await scanBatchAsUser({ context: ctx, payload: {} }, deps, { budgetMs: 10_000, nowMs });
+    assert.ok(r.processed > 0 && r.processed < 20, `processed ${r.processed}`);
+    assert.equal(r.cursor, r.processed);
+  });
+
+  test('a Jira 429 returns retryAfter and keeps the same cursor', async () => {
+    const pages = Object.fromEntries(ids(5).map((id) => [id, mkPage(id, ['PLAT-1'])]));
+    const deps = { confluence: fakeConfluence({ pages, spacePages: { 491521: ids(5) } }), jira: fakeJira({ rateLimited: true }), store: memoryStore() };
+    const r = await scanBatchAsUser({ context: ctx, payload: {} }, deps);
+    assert.equal(r.retryAfter, 120);
+    assert.equal(r.cursor, 0);
+    assert.equal(r.done, false);
+  });
+});
+
+describe('leak guard', () => {
+  const ctx = { extension: { space: { id: 491521, key: 'EO' } }, accountId: '712020:viewer' };
+
+  test('the dashboard only lists pages the viewer can read', async () => {
+    const store = memoryStore();
+    await scanBatch(['1', '2', '3'], { confluence: fakeConfluence(), jira: fakeJira(), store });
+    const d = await getDashboard({ context: ctx }, { confluence: fakeConfluence({ viewerCanRead: ['2'] }), store });
+    assert.deepEqual(d.pages.map((p) => p.pageId), ['2']);
+    assert.ok(!('hiddenCount' in d)); // not even a count of hidden pages
+  });
+
+  test('fails closed: if the readability check fails, nothing is listed', async () => {
+    const store = memoryStore();
+    await scanBatch(['1'], { confluence: fakeConfluence(), jira: fakeJira(), store });
+    const confluence = fakeConfluence();
+    confluence.readablePageIds = async () => new Set(); // what the real client returns on errors
+    const d = await getDashboard({ context: ctx }, { confluence, store });
+    assert.deepEqual(d.pages, []);
   });
 });

@@ -298,46 +298,168 @@ export async function nightlyRun(deps, { cap = NIGHTLY_NEW_PAGE_CAP, now = () =>
   return summary;
 }
 
+const spaceFrom = (context) => {
+  const space = context?.extension?.space ?? {};
+  return { spaceId: space.id != null ? String(space.id) : null, spaceKey: space.key ?? null };
+};
+
+/** Shared guard for space actions: a space in context, a user, and space admin rights (checked as the user). */
+async function spaceAdminGuard(context, deps) {
+  const { spaceId, spaceKey } = spaceFrom(context);
+  if (!spaceId) return { error: { status: 'error', code: 'no-space', message: 'Open this from a space.' } };
+  if (!context?.accountId) return { error: { status: 'error', code: 'no-user', message: 'Sign in to Confluence to do this.' } };
+  if (!(await deps.confluence.canAdministerSpace(spaceId))) {
+    return { error: { status: 'error', code: 'not-allowed', message: 'Only space admins can start a space scan.' } };
+  }
+  return { spaceId, spaceKey };
+}
+
 /**
- * "Scan this space now" (space admins only). Lists pages as the user (the
- * button has a user), queues them on the same path; the consumer then scans
- * as the app and records the space as unreadable if the app cannot see it.
+ * "Scan this space now" (space admins only). If the app can read the space,
+ * the pages go on the scan queue (background, as the app). If it cannot, the
+ * dashboard drives the scan as the clicking user with scanBatchAsUser.
  */
 export async function scanSpaceNow({ context }, deps, { cap = 500, now = () => new Date() } = {}) {
-  const space = context?.extension?.space ?? {};
-  const spaceId = space.id != null ? String(space.id) : null;
-  if (!spaceId) return { status: 'error', code: 'no-space', message: 'Open this from a space.' };
-  if (!context?.accountId) return { status: 'error', code: 'no-user', message: 'Sign in to Confluence to do this.' };
-  if (!(await deps.confluence.canAdministerSpace(spaceId))) {
-    return { status: 'error', code: 'not-allowed', message: 'Only space admins can start a space scan.' };
-  }
+  const g = await spaceAdminGuard(context, deps);
+  if (g.error) return g.error;
+  const { spaceId, spaceKey } = g;
   const pages = await deps.confluence.listPagesInSpace(spaceId, { as: 'user', maxPages: cap });
-  const startedAt = now().toISOString();
-  const runId = newRunId('space', startedAt);
+  if (pages.length === 0) return { status: 'queued', mode: 'queue', queued: 0, total: 0 };
+
+  // Can the app read this space? Known-unreadable spaces, or an app listing that
+  // returns nothing while the user sees pages, mean "no".
+  const unreadable = (await deps.store.listUnreadableSpaces()).some((u) => String(u.spaceId) === spaceId);
+  let appCanRead = !unreadable;
+  if (appCanRead) {
+    const probe = await deps.confluence.listPagesPage(spaceId, null, { as: 'app', limit: 1 });
+    appCanRead = !probe.inaccessible && probe.pages.length > 0;
+  }
+  if (!appCanRead) return { status: 'use-user-scan', mode: 'user', total: pages.length };
+
+  const runId = newRunId('space', now().toISOString());
   await deps.store.startRun({ runId, kind: 'space', spaceId });
   const q = await enqueuePages(
-    pages.map((p) => ({ id: p.id, spaceId, spaceKey: space.key })),
+    pages.map((p) => ({ id: p.id, spaceId, spaceKey })),
     { queue: deps.queue, reason: 'space-now', runId }
   );
   await deps.store.addRunCounts(runId, { queued: q.queued });
-  return { status: 'queued', runId, queued: q.queued, capped: pages.length >= cap };
+  return { status: 'queued', mode: 'queue', runId, queued: q.queued, total: pages.length, capped: pages.length >= cap };
 }
 
-/** Data for the space dashboard. */
+export const USER_BATCH_SIZE = 20;
+
+/**
+ * One step of a user-driven space scan (for spaces the app cannot read).
+ * The dashboard calls this repeatedly with the returned {runId, cursor}.
+ * Each call: re-checks space admin rights, reads up to 20 pages AS THE USER,
+ * makes ONE bounded Jira lookup, scores and stores, and stops early to stay
+ * well under the 25 s UI invocation limit
+ * (https://developer.atlassian.com/platform/forge/limits-invocation/).
+ * The page-id list for a run is kept in app_state (ids only) and removed when done.
+ */
+export async function scanBatchAsUser({ context, payload }, deps, { cap = 2000, budgetMs = 15_000, nowMs = () => Date.now(), now = () => new Date() } = {}) {
+  const g = await spaceAdminGuard(context, deps);
+  if (g.error) return g.error;
+  const { spaceId } = g;
+  const start = nowMs();
+
+  let runId = payload?.runId ?? null;
+  let state;
+  if (!runId) {
+    const pages = await deps.confluence.listPagesInSpace(spaceId, { as: 'user', maxPages: cap });
+    runId = newRunId('space-user', now().toISOString());
+    state = { spaceId, ids: pages.map((p) => String(p.id)) };
+    await deps.store.startRun({ runId, kind: 'space-user', spaceId });
+    await deps.store.setState(`run:${runId}`, state);
+    await deps.store.addRunCounts(runId, { queued: state.ids.length });
+  } else {
+    if (!/^space-user-[\d\-:.TZ]+$/.test(String(runId))) return { status: 'error', code: 'bad-run', message: 'Unknown scan run.' };
+    state = await deps.store.getState(`run:${runId}`);
+    if (!state || state.spaceId !== spaceId) return { status: 'error', code: 'bad-run', message: 'Unknown scan run for this space.' };
+  }
+
+  const total = state.ids.length;
+  const offset = Math.max(0, Math.min(total, Number.parseInt(payload?.cursor ?? 0, 10) || 0));
+  const slice = state.ids.slice(offset, offset + USER_BATCH_SIZE);
+  const counts = { scanned: 0, skipped: 0, unreadable: 0, failed: 0 };
+
+  // 1. Read pages as the user, within the time budget.
+  const fetched = [];
+  let read = 0;
+  for (const id of slice) {
+    if (nowMs() - start > budgetMs * 0.6) break;
+    read++;
+    try {
+      const got = await deps.confluence.getPage(id, { as: 'user' });
+      if (got.inaccessible) {
+        counts.unreadable++; // deleted, or this user cannot see it
+        continue;
+      }
+      fetched.push({ ...got.page, id: String(got.page?.id ?? id) });
+    } catch (e) {
+      if (isRateLimited(e)) {
+        read--;
+        return finishUserStep({ deps, runId, spaceId, total, next: offset + read, counts, retryAfter: e.retryAfter ?? DEFAULT_RETRY_SECONDS, fetched: [], jiraIssues: [] });
+      }
+      counts.failed++;
+    }
+  }
+
+  // 2. One bounded Jira lookup for the whole step.
+  const keys = [...new Set(fetched.flatMap((p) => extractStorageLinks(p.body?.storage?.value ?? '').issueKeys))];
+  let jiraIssues = [];
+  if (keys.length) {
+    try {
+      jiraIssues = (await deps.jira.fetchIssuesByKeys(keys)).issues;
+    } catch (e) {
+      if (isRateLimited(e)) {
+        // Nothing stored yet for this step: resume from the same offset after the delay.
+        return finishUserStep({ deps, runId, spaceId, total, next: offset, counts: { scanned: 0, skipped: 0, unreadable: 0, failed: 0 }, retryAfter: e.retryAfter ?? DEFAULT_RETRY_SECONDS, fetched: [], jiraIssues: [] });
+      }
+      jiraIssues = null; // score without Jira rather than marking issues deleted
+    }
+  }
+  return finishUserStep({ deps, runId, spaceId, total, next: offset + read, counts, retryAfter: null, fetched, jiraIssues });
+}
+
+async function finishUserStep({ deps, runId, spaceId, total, next, counts, retryAfter, fetched, jiraIssues }) {
+  for (const page of fetched) {
+    try {
+      if (hasIgnoreLabel(page)) counts.skipped++;
+      await scoreAndStorePage(page, { jiraIssues }, deps);
+      counts.scanned++;
+    } catch (e) {
+      counts.failed++;
+      console.log(`doc-drift user scan: page ${page.id} failed: ${e.message}`);
+    }
+  }
+  await deps.store.addRunCounts(runId, counts);
+  const done = next >= total;
+  if (done) await deps.store.setState(`run:${runId}`, null);
+  console.log(`doc-drift user scan step: run=${runId} space=${spaceId} next=${next}/${total} ${JSON.stringify(counts)} retryAfter=${retryAfter ?? '-'}`);
+  return { status: 'ok', runId, cursor: done ? null : next, done, processed: next, total, counts, retryAfter };
+}
+
+/**
+ * Data for the space dashboard. Leak guard: stored rows may come from scans run
+ * as another user, so only pages the VIEWER can read are returned (one as-user
+ * bulk lookup per 250 ids; fails closed).
+ */
 export async function getDashboard({ context }, deps) {
-  const space = context?.extension?.space ?? {};
-  const spaceId = space.id != null ? String(space.id) : null;
+  const { spaceId, spaceKey } = spaceFrom(context);
   if (!spaceId) return { status: 'error', message: 'Open this from a space.' };
-  const [pages, lastRun, unreadable, canAdmin] = await Promise.all([
+  const [stored, lastRun, unreadable, canAdmin] = await Promise.all([
     deps.store.listSpaceResults(spaceId, { limit: 100 }),
     deps.store.latestRun({ spaceId }),
     deps.store.listUnreadableSpaces(),
     deps.confluence.canAdministerSpace(spaceId).catch(() => false),
   ]);
+  const readable = stored.length ? await deps.confluence.readablePageIds(stored.map((p) => p.pageId)) : new Set();
+  const pages = stored.filter((p) => readable.has(String(p.pageId)));
   return {
     status: 'ok',
     spaceId,
-    spaceKey: space.key ?? null,
+    spaceKey,
     pages,
     lastRun,
     unreadable: unreadable.some((u) => String(u.spaceId) === spaceId),
