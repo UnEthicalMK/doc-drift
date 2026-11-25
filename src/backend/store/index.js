@@ -5,6 +5,7 @@
 // Privacy: we never store page bodies or anyone's email. Pages keep only ids,
 // title, score data and timestamps; people are stored as account ids.
 import defaultSql, { migrationRunner as defaultRunner } from '@forge/sql';
+import { finaliseEvidence } from '../signals/score.js';
 
 export const MIGRATIONS = [
   [
@@ -56,6 +57,9 @@ export const MIGRATIONS = [
       INDEX idx_links_target (target_kind, target_id)
     )`,
   ],
+  // Raw timestamps per evidence item, so the UI can format them in the
+  // viewer's locale and time zone.
+  ['v005_evidence_data', 'ALTER TABLE evidence ADD COLUMN data_json TEXT'],
 ];
 
 /** Link targets for pages are stored by id, or by title when only a title is known. */
@@ -119,16 +123,20 @@ export function createStore({ sql = defaultSql, migrationRunner = defaultRunner,
         result.ignored ? 1 : 0,
         now().toISOString()
       );
+      // Store every evidence item with its base points, confirmed ones too, so
+      // "Still accurate" and "Undo" can rescore without a rescan.
       await run('DELETE FROM evidence WHERE page_id = ?', pageId);
-      for (const e of result.evidence) {
+      const allEvidence = result.allEvidence ?? [...(result.evidence ?? []), ...(result.suppressed ?? [])];
+      for (const e of allEvidence) {
         await run(
-          'INSERT INTO evidence (page_id, evidence_id, signal_name, points, message, links_json) VALUES (?, ?, ?, ?, ?, ?)',
+          'INSERT INTO evidence (page_id, evidence_id, signal_name, points, message, links_json, data_json) VALUES (?, ?, ?, ?, ?, ?, ?)',
           pageId,
           e.id,
           e.signal,
           e.points,
           String(e.message).slice(0, 1024),
-          JSON.stringify(e.links ?? [])
+          JSON.stringify(e.links ?? []),
+          JSON.stringify(e.data ?? {})
         );
       }
       await run('DELETE FROM links WHERE page_id = ?', pageId);
@@ -137,13 +145,33 @@ export function createStore({ sql = defaultSql, migrationRunner = defaultRunner,
       }
     },
 
-    /** Stored result for one page, or null if never scanned. */
+    /** All stored evidence for a page, with base points (before confirmations). */
+    async getStoredEvidence(pageId) {
+      await store.ensureSchema();
+      const ev = (await run('SELECT * FROM evidence WHERE page_id = ? ORDER BY points DESC, evidence_id', String(pageId))).rows ?? [];
+      return ev.map((e) => ({
+        id: e.evidence_id,
+        signal: e.signal_name,
+        points: Number(e.points),
+        message: e.message,
+        links: safeJson(e.links_json, []),
+        data: safeJson(e.data_json, {}),
+      }));
+    },
+
+    /**
+     * Stored result for one page, or null if never scanned. Evidence is split
+     * into active and suppressed ("Still accurate") items; suppressed items
+     * carry who confirmed them (account id only) and when.
+     */
     async getPageResult(pageId) {
       await store.ensureSchema();
       const pages = (await run('SELECT * FROM pages WHERE page_id = ?', String(pageId))).rows ?? [];
       if (pages.length === 0) return null;
       const p = pages[0];
-      const ev = (await run('SELECT * FROM evidence WHERE page_id = ? ORDER BY points DESC, evidence_id', String(pageId))).rows ?? [];
+      const [all, confirmations] = await Promise.all([store.getStoredEvidence(pageId), store.getConfirmationDetails(pageId)]);
+      const byId = new Map(confirmations.map((c) => [c.evidenceId, c]));
+      const final = finaliseEvidence(all, [...byId.keys()]);
       return {
         pageId: p.page_id,
         spaceId: p.space_id,
@@ -155,14 +183,19 @@ export function createStore({ sql = defaultSql, migrationRunner = defaultRunner,
         ignored: Boolean(Number(p.ignored)),
         scannedAt: p.scanned_at,
         lastEditedAt: p.last_edited_at,
-        evidence: ev.map((e) => ({
-          id: e.evidence_id,
-          signal: e.signal_name,
-          points: Number(e.points),
-          message: e.message,
-          links: safeJson(e.links_json, []),
+        evidence: final.evidence,
+        suppressed: final.suppressed.map((e) => ({
+          ...e,
+          confirmedBy: byId.get(e.id)?.accountId ?? null,
+          confirmedAt: byId.get(e.id)?.confirmedAt ?? null,
         })),
       };
+    },
+
+    /** Updates only the badge fields of a page after a rescore. */
+    async updatePageScore(pageId, { score, colour, label }) {
+      await store.ensureSchema();
+      await run('UPDATE pages SET score = ?, colour = ?, label = ? WHERE page_id = ?', score, colour, label, String(pageId));
     },
 
     /** Pages in a space, ranked by score then blast radius. */
@@ -203,9 +236,21 @@ export function createStore({ sql = defaultSql, migrationRunner = defaultRunner,
     },
 
     async getConfirmations(pageId) {
+      return (await store.getConfirmationDetails(pageId)).map((c) => c.evidenceId);
+    },
+
+    /** Confirmations with who (account id) and when. */
+    async getConfirmationDetails(pageId) {
       await store.ensureSchema();
-      const rows = (await run('SELECT evidence_id FROM confirmations WHERE page_id = ?', String(pageId))).rows ?? [];
-      return rows.map((r) => r.evidence_id);
+      const rows =
+        (await run('SELECT evidence_id, confirmed_by, confirmed_at FROM confirmations WHERE page_id = ?', String(pageId))).rows ?? [];
+      return rows.map((r) => ({ evidenceId: r.evidence_id, accountId: r.confirmed_by, confirmedAt: r.confirmed_at }));
+    },
+
+    /** Undo of "Still accurate" for one evidence item. */
+    async removeConfirmation(pageId, evidenceId) {
+      await store.ensureSchema();
+      await run('DELETE FROM confirmations WHERE page_id = ? AND evidence_id = ?', String(pageId), String(evidenceId));
     },
 
     /** Number of other pages linking to this one (by id or by title). */

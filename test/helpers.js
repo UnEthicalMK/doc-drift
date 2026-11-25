@@ -1,4 +1,5 @@
 // Shared fakes for the pipeline tests.
+import { finaliseEvidence } from '../src/backend/signals/score.js';
 
 export const jsonResponse = (status, body) => ({
   status,
@@ -24,34 +25,67 @@ export function fakeRequester(handler) {
   return request;
 }
 
-/** In-memory stand-in for the store, same interface as createStore(). */
-export function memoryStore() {
+/**
+ * In-memory stand-in for the store, same interface and semantics as
+ * createStore(): stores all evidence with base points, splits active and
+ * confirmed evidence on read, keeps who/when for confirmations.
+ */
+export function memoryStore({ now = () => new Date('2026-11-25T19:00:00.000Z') } = {}) {
   const pages = new Map();
-  const confirmations = new Map();
+  const evidence = new Map();
+  const confirmations = new Map(); // pageId -> Map(evidenceId -> {accountId, confirmedAt})
   const links = new Map();
+  const confMap = (pageId) => {
+    if (!confirmations.has(String(pageId))) confirmations.set(String(pageId), new Map());
+    return confirmations.get(String(pageId));
+  };
   return {
     saved: [],
+    writes: 0,
     async ensureSchema() {
       return [];
     },
     async savePageResult(page, result, pageLinks) {
       this.saved.push({ page, result, links: pageLinks });
-      pages.set(String(page.id), { ...page, ...result, scannedAt: '2026-11-25T00:00:00.000Z' });
+      const { score, colour, label, blastRadius, ignored } = result;
+      pages.set(String(page.id), { pageId: String(page.id), spaceId: page.spaceId, title: page.title, score, colour, label, blastRadius, ignored, scannedAt: now().toISOString() });
+      evidence.set(String(page.id), (result.allEvidence ?? [...result.evidence, ...result.suppressed]).map((e) => ({ ...e })));
       links.set(String(page.id), pageLinks);
     },
+    async getStoredEvidence(pageId) {
+      return (evidence.get(String(pageId)) ?? []).map((e) => ({ ...e }));
+    },
     async getPageResult(pageId) {
-      return pages.get(String(pageId)) ?? null;
+      const p = pages.get(String(pageId));
+      if (!p) return null;
+      const conf = confMap(pageId);
+      const final = finaliseEvidence(await this.getStoredEvidence(pageId), [...conf.keys()]);
+      return {
+        ...p,
+        evidence: final.evidence,
+        suppressed: final.suppressed.map((e) => ({ ...e, confirmedBy: conf.get(e.id).accountId, confirmedAt: conf.get(e.id).confirmedAt })),
+      };
+    },
+    async updatePageScore(pageId, { score, colour, label }) {
+      this.writes++;
+      Object.assign(pages.get(String(pageId)), { score, colour, label });
     },
     async listSpaceResults() {
       return [...pages.values()];
     },
-    async addConfirmation(pageId, ids) {
-      const set = confirmations.get(String(pageId)) ?? new Set();
-      for (const id of ids) set.add(id);
-      confirmations.set(String(pageId), set);
+    async addConfirmation(pageId, ids, accountId) {
+      this.writes++;
+      for (const id of ids) confMap(pageId).set(id, { accountId: accountId ?? null, confirmedAt: now().toISOString() });
+    },
+    async removeConfirmation(pageId, evidenceId) {
+      this.writes++;
+      confMap(pageId).delete(evidenceId);
     },
     async getConfirmations(pageId) {
-      return [...(confirmations.get(String(pageId)) ?? [])];
+      return [...confMap(pageId).keys()];
+    },
+    async getConfirmationDetails(pageId) {
+      return [...confMap(pageId)].map(([evidenceId, c]) => ({ evidenceId, ...c }));
     },
     async countInboundLinks(pageId, title) {
       let n = 0;

@@ -32,6 +32,20 @@ export function createConfluenceClient({ request }) {
     },
 
     /**
+     * True when the CALLING USER may edit the page. Uses
+     * GET /wiki/api/v2/pages/{id}/operations as the user (scope
+     * read:page:confluence); editing is { operation: 'update', targetType: 'page' }.
+     * Docs: https://developer.atlassian.com/cloud/confluence/rest/v2/api-group-operation/
+     * Any error or a 403/404 counts as "not allowed".
+     */
+    async canEditPage(pageId) {
+      const res = await request({ product: 'confluence', as: 'user', path: `/wiki/api/v2/pages/${enc(pageId)}/operations` });
+      if (!res.ok) return false;
+      const body = (await readJson(res)) ?? {};
+      return (body.operations ?? []).some((o) => o?.operation === 'update' && o?.targetType === 'page');
+    },
+
+    /**
      * Lists current pages in a space (no bodies), following cursor paging.
      * @returns {Promise<{id: string, title: string, spaceId: string, ownerId?: string, version?: object}[]>}
      */
