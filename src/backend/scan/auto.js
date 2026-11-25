@@ -181,10 +181,35 @@ export async function onPageEvent(event, deps) {
   const id = event?.content?.id;
   if (!id) return { queued: 0 };
   const space = event.content.space ?? {};
-  return enqueuePages([{ id, spaceId: space.id, spaceKey: space.key }], { queue: deps.queue, reason: 'page-event' });
+  const r = await enqueuePages([{ id, spaceId: space.id, spaceKey: space.key }], { queue: deps.queue, reason: 'page-event' });
+  console.log(`doc-drift page event: ${event.eventType} page=${id} space=${space.id ?? '-'} queued=${r.queued}`);
+  return r;
 }
 
-/** True when a Jira issue-updated changelog contains a status change. */
+/** Shape of a changelog for logs: field names only, never values (except status names). */
+export function describeChangelog(changelog) {
+  const items = Array.isArray(changelog?.items) ? changelog.items : Array.isArray(changelog) ? changelog : [];
+  return {
+    container: Array.isArray(changelog) ? 'array' : changelog ? Object.keys(changelog).join(',') : 'none',
+    items: items.map((i) => {
+      const isStatus = String(i?.fieldId ?? i?.field ?? '').toLowerCase() === 'status';
+      return {
+        keys: Object.keys(i ?? {}).sort().join(','),
+        field: i?.field,
+        fieldId: i?.fieldId,
+        ...(isStatus ? { fromString: i?.fromString, toString: i?.toString } : {}),
+      };
+    }),
+  };
+}
+
+/**
+ * True when a Jira issue-updated changelog contains a status change.
+ * Real payload (avi:jira:updated:issue, seen on the dev site 2026-11-25):
+ *   changelog = { id, items: [ { field, fieldId, fieldtype, from, fromString, to, toString }, ... ] }
+ *   status item: { field: 'status', fieldId: 'status', fromString: 'Done', toString: 'In Progress' }
+ *   a resolution item often comes with it.
+ */
 export function isStatusChange(event) {
   const cl = event?.changelog;
   const items = Array.isArray(cl?.items) ? cl.items : Array.isArray(cl) ? cl : [];
@@ -197,7 +222,9 @@ export function isStatusChange(event) {
  * issue's remote links that we have not stored yet, and queue them.
  */
 export async function onIssueEvent(event, deps) {
-  if (!isStatusChange(event)) return { queued: 0, reason: 'not-a-status-change' };
+  const status = isStatusChange(event);
+  console.log(`doc-drift issue event: ${event?.eventType} issue=${event?.issue?.key ?? '-'} statusChange=${status} changelog=${JSON.stringify(describeChangelog(event?.changelog))}`);
+  if (!status) return { queued: 0, reason: 'not-a-status-change' };
   const key = event?.issue?.key;
   if (!key) return { queued: 0, reason: 'no-issue-key' };
   const linked = await deps.store.pagesLinkingIssue(key);
@@ -210,7 +237,9 @@ export async function onIssueEvent(event, deps) {
   }
   const known = await deps.store.knownPageIds(fromRemote);
   const newPages = fromRemote.filter((id) => !known.has(String(id)));
-  return enqueuePages([...linked, ...newPages], { queue: deps.queue, reason: 'issue-status' });
+  const r = await enqueuePages([...linked, ...newPages], { queue: deps.queue, reason: 'issue-status' });
+  console.log(`doc-drift issue event: ${key} queued pages linked=[${linked.join(',')}] fromRemoteLinks=[${newPages.join(',')}] total=${r.queued}`);
+  return r;
 }
 
 const newRunId = (kind, nowIso) => `${kind}-${nowIso}`;

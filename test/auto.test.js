@@ -227,6 +227,23 @@ describe('event triggers', () => {
     assert.deepEqual(queue.events[0].body.pages, [{ id: '4816897', spaceId: '491521', spaceKey: 'EO' }]);
   });
 
+  test('real changelog shape from the dev site is recognised (status + resolution items)', () => {
+    const real = {
+      eventType: 'avi:jira:updated:issue',
+      issue: { key: 'PLAT-33510' },
+      changelog: {
+        id: '10001',
+        items: [
+          { field: 'resolution', fieldId: 'resolution', fieldtype: 'jira', from: '10000', fromString: 'Done' },
+          { field: 'status', fieldId: 'status', fieldtype: 'jira', from: '10002', fromString: 'Done', to: '10001', toString: 'In Progress' },
+        ],
+      },
+    };
+    assert.equal(isStatusChange(real), true);
+    const resolutionOnly = { changelog: { id: '1', items: [real.changelog.items[0]] } };
+    assert.equal(isStatusChange(resolutionOnly), false);
+  });
+
   test('status-change filter on the Jira changelog', () => {
     assert.equal(isStatusChange({ changelog: { items: [{ field: 'status', fromString: 'To Do', toString: 'Done' }] } }), true);
     assert.equal(isStatusChange({ changelog: { items: [{ fieldId: 'status' }] } }), true);
