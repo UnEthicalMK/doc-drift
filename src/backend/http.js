@@ -5,7 +5,7 @@ import api, { assumeTrustedRoute } from '@forge/api';
 
 /**
  * @typedef {{product: 'confluence'|'jira', as?: 'app'|'user', method?: string, path: string, body?: any}} HttpRequest
- * @typedef {{status: number, ok: boolean, json: () => Promise<any>, text: () => Promise<string>}} HttpResponse
+ * @typedef {{status: number, ok: boolean, json: () => Promise<any>, text: () => Promise<string>, headers?: {get: (n: string) => string|null}}} HttpResponse
  * @typedef {(req: HttpRequest) => Promise<HttpResponse>} Requester
  */
 
@@ -32,5 +32,24 @@ export async function readJson(res) {
     return null;
   }
 }
+
+/** Seconds to wait from a Retry-After header (seconds or HTTP date), or null. */
+export function retryAfterSeconds(res, nowMs = Date.now()) {
+  const raw = res?.headers?.get?.('Retry-After');
+  if (!raw) return null;
+  if (/^\d+$/.test(raw.trim())) return Number(raw.trim());
+  const at = Date.parse(raw);
+  return Number.isFinite(at) ? Math.max(0, Math.ceil((at - nowMs) / 1000)) : null;
+}
+
+/** An Error carrying the HTTP status and, for 429, the Retry-After delay. */
+export function httpError(res, what) {
+  const err = new Error(`${what} failed: HTTP ${res.status}`);
+  err.status = res.status;
+  err.retryAfter = retryAfterSeconds(res);
+  return err;
+}
+
+export const isRateLimited = (e) => e?.status === 429;
 
 export const enc = encodeURIComponent;

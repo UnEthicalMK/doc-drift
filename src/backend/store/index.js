@@ -60,7 +60,42 @@ export const MIGRATIONS = [
   // Raw timestamps per evidence item, so the UI can format them in the
   // viewer's locale and time zone.
   ['v005_evidence_data', 'ALTER TABLE evidence ADD COLUMN data_json TEXT'],
+  [
+    'v006_create_scan_runs',
+    `CREATE TABLE IF NOT EXISTS scan_runs (
+      run_id VARCHAR(64) NOT NULL PRIMARY KEY,
+      kind VARCHAR(16) NOT NULL,
+      space_id VARCHAR(64),
+      started_at VARCHAR(40) NOT NULL,
+      ended_at VARCHAR(40),
+      queued INT NOT NULL DEFAULT 0,
+      scanned INT NOT NULL DEFAULT 0,
+      skipped INT NOT NULL DEFAULT 0,
+      unreadable INT NOT NULL DEFAULT 0,
+      failed INT NOT NULL DEFAULT 0,
+      requeued INT NOT NULL DEFAULT 0,
+      INDEX idx_runs_space (space_id, started_at)
+    )`,
+  ],
+  [
+    'v007_create_unreadable_spaces',
+    `CREATE TABLE IF NOT EXISTS unreadable_spaces (
+      space_id VARCHAR(64) NOT NULL PRIMARY KEY,
+      space_key VARCHAR(255),
+      pages_seen INT NOT NULL DEFAULT 0,
+      last_seen_at VARCHAR(40)
+    )`,
+  ],
+  [
+    'v008_create_app_state',
+    `CREATE TABLE IF NOT EXISTS app_state (
+      state_key VARCHAR(64) NOT NULL PRIMARY KEY,
+      state_value TEXT
+    )`,
+  ],
 ];
+
+const RUN_COUNTERS = ['queued', 'scanned', 'skipped', 'unreadable', 'failed', 'requeued'];
 
 /** Link targets for pages are stored by id, or by title when only a title is known. */
 export const pageTitleTarget = (title) => `title:${String(title).trim().toLowerCase()}`;
@@ -251,6 +286,115 @@ export function createStore({ sql = defaultSql, migrationRunner = defaultRunner,
     async removeConfirmation(pageId, evidenceId) {
       await store.ensureSchema();
       await run('DELETE FROM confirmations WHERE page_id = ? AND evidence_id = ?', String(pageId), String(evidenceId));
+    },
+
+    // ---- automatic scanning ----
+
+    /** Pages whose stored links mention the issue key. */
+    async pagesLinkingIssue(issueKey) {
+      await store.ensureSchema();
+      const rows =
+        (await run(`SELECT DISTINCT page_id FROM links WHERE target_kind = 'issue' AND target_id = ? LIMIT 1000`, String(issueKey).toUpperCase()))
+          .rows ?? [];
+      return rows.map((r) => String(r.page_id));
+    },
+
+    /** Issue keys mentioned by any stored page (bounded). */
+    async trackedIssueKeys({ limit = 2000 } = {}) {
+      await store.ensureSchema();
+      const n = Math.max(1, Math.min(5000, Number(limit) || 2000));
+      const rows = (await run(`SELECT DISTINCT target_id FROM links WHERE target_kind = 'issue' ORDER BY target_id LIMIT ${n}`)).rows ?? [];
+      return rows.map((r) => r.target_id);
+    },
+
+    /** Which of these page ids have been scanned before. */
+    async knownPageIds(pageIds) {
+      await store.ensureSchema();
+      const ids = [...new Set((pageIds ?? []).map(String))];
+      const known = new Set();
+      for (let i = 0; i < ids.length; i += 200) {
+        const chunk = ids.slice(i, i + 200);
+        const rows = (await run(`SELECT page_id FROM pages WHERE page_id IN (${chunk.map(() => '?').join(', ')})`, ...chunk)).rows ?? [];
+        for (const r of rows) known.add(String(r.page_id));
+      }
+      return known;
+    },
+
+    /** Scanned pages with the edit time we saw, for the nightly version check (bounded). */
+    async scannedPages({ limit = 1000 } = {}) {
+      await store.ensureSchema();
+      const n = Math.max(1, Math.min(5000, Number(limit) || 1000));
+      const rows = (await run(`SELECT page_id, space_id, last_edited_at FROM pages ORDER BY scanned_at LIMIT ${n}`)).rows ?? [];
+      return rows.map((r) => ({ pageId: String(r.page_id), spaceId: r.space_id, lastEditedAt: r.last_edited_at }));
+    },
+
+    /** Records that the app (no user) could not read a page in this space. No page content is stored. */
+    async recordUnreadable(spaceId, spaceKey) {
+      await store.ensureSchema();
+      await run(
+        `INSERT INTO unreadable_spaces (space_id, space_key, pages_seen, last_seen_at) VALUES (?, ?, 1, ?)
+         ON DUPLICATE KEY UPDATE pages_seen = pages_seen + 1, space_key = COALESCE(VALUES(space_key), space_key), last_seen_at = VALUES(last_seen_at)`,
+        String(spaceId),
+        spaceKey ?? null,
+        now().toISOString()
+      );
+    },
+
+    async listUnreadableSpaces() {
+      await store.ensureSchema();
+      const rows = (await run('SELECT space_id, space_key, pages_seen, last_seen_at FROM unreadable_spaces ORDER BY space_id')).rows ?? [];
+      return rows.map((r) => ({ spaceId: r.space_id, spaceKey: r.space_key, pagesSeen: Number(r.pages_seen), lastSeenAt: r.last_seen_at }));
+    },
+
+    async startRun({ runId, kind, spaceId = null }) {
+      await store.ensureSchema();
+      await run('INSERT INTO scan_runs (run_id, kind, space_id, started_at) VALUES (?, ?, ?, ?)', runId, kind, spaceId, now().toISOString());
+    },
+
+    /** Adds to a run's counters and stamps ended_at (the latest batch finish). */
+    async addRunCounts(runId, counts) {
+      if (!runId) return;
+      await store.ensureSchema();
+      const cols = RUN_COUNTERS.filter((c) => Number(counts?.[c]) > 0);
+      const sets = [...cols.map((c) => `${c} = ${c} + ?`), 'ended_at = ?'];
+      await run(`UPDATE scan_runs SET ${sets.join(', ')} WHERE run_id = ?`, ...cols.map((c) => Number(counts[c])), now().toISOString(), runId);
+    },
+
+    async latestRun({ spaceId = null, kind = null } = {}) {
+      await store.ensureSchema();
+      const where = [];
+      const params = [];
+      if (spaceId) {
+        where.push('space_id = ?');
+        params.push(String(spaceId));
+      }
+      if (kind) {
+        where.push('kind = ?');
+        params.push(kind);
+      }
+      const rows =
+        (await run(`SELECT * FROM scan_runs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY started_at DESC LIMIT 1`, ...params))
+          .rows ?? [];
+      const r = rows[0];
+      if (!r) return null;
+      const out = { runId: r.run_id, kind: r.kind, spaceId: r.space_id, startedAt: r.started_at, endedAt: r.ended_at };
+      for (const c of RUN_COUNTERS) out[c] = Number(r[c] ?? 0);
+      return out;
+    },
+
+    async getState(key) {
+      await store.ensureSchema();
+      const rows = (await run('SELECT state_value FROM app_state WHERE state_key = ?', key)).rows ?? [];
+      return rows.length ? safeJson(rows[0].state_value, null) : null;
+    },
+
+    async setState(key, value) {
+      await store.ensureSchema();
+      await run(
+        'INSERT INTO app_state (state_key, state_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE state_value = VALUES(state_value)',
+        key,
+        JSON.stringify(value)
+      );
     },
 
     /** Number of other pages linking to this one (by id or by title). */

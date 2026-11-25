@@ -1,5 +1,6 @@
 // Forge function entry points (see manifest.yml).
 import { realDeps } from './backend/deps.js';
+import { handleScanEvent, nightlyRun, onPageEvent, onIssueEvent } from './backend/scan/auto.js';
 
 export { handler } from './backend/resolvers';
 
@@ -24,18 +25,21 @@ export const runMigrations = async () => {
   console.log(`doc-drift migrations applied: ${JSON.stringify(applied)}`);
 };
 
-// scheduledTrigger (daily)
+// scheduledTrigger (daily): bounded selection, then the scan queue does the work.
 export const nightlyScan = async () => {
-  console.log('doc-drift nightly scan: not implemented');
+  await nightlyRun(realDeps());
 };
 
-// product event triggers
+// Product event triggers -> scan queue.
 export const onConfluencePage = async (event) => {
-  console.log(`doc-drift confluence event: ${event?.eventType}`);
+  await onPageEvent(event, realDeps());
 };
 export const onJiraIssue = async (event) => {
-  console.log(`doc-drift jira event: ${event?.eventType}`);
+  await onIssueEvent(event, realDeps());
 };
 
-// async queue consumer for page scans
-export { scanConsumer } from './backend/scan/consumer';
+// Async queue consumer (plain function, reads event.body). Budget well under
+// the function timeout (manifest timeoutSeconds: 120); leftovers are re-queued.
+export const scanConsumer = async (event) => {
+  await handleScanEvent(event, realDeps(), { budgetMs: 90_000 });
+};

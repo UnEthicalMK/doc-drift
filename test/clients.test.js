@@ -119,7 +119,7 @@ describe('Jira client: fetchIssuesByKeys', () => {
   test('no keys means no requests at all', async () => {
     const request = fakeRequester(() => null);
     const r = await createJiraClient({ request }).fetchIssuesByKeys([]);
-    assert.deepEqual(r, { issues: [], fallbackChunks: 0 });
+    assert.deepEqual(r, { issues: [], fallbackChunks: 0, queries: 0 });
     assert.equal(request.calls.length, 0);
   });
 });

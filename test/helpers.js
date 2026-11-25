@@ -48,7 +48,10 @@ export function memoryStore({ now = () => new Date('2026-11-25T19:00:00.000Z') }
     async savePageResult(page, result, pageLinks) {
       this.saved.push({ page, result, links: pageLinks });
       const { score, colour, label, blastRadius, ignored } = result;
-      pages.set(String(page.id), { pageId: String(page.id), spaceId: page.spaceId, title: page.title, score, colour, label, blastRadius, ignored, scannedAt: now().toISOString() });
+      pages.set(String(page.id), {
+        pageId: String(page.id), spaceId: page.spaceId, title: page.title, score, colour, label, blastRadius, ignored,
+        lastEditedAt: page.lastEditedAt, scannedAt: now().toISOString(),
+      });
       evidence.set(String(page.id), (result.allEvidence ?? [...result.evidence, ...result.suppressed]).map((e) => ({ ...e })));
       links.set(String(page.id), pageLinks);
     },
@@ -70,8 +73,50 @@ export function memoryStore({ now = () => new Date('2026-11-25T19:00:00.000Z') }
       this.writes++;
       Object.assign(pages.get(String(pageId)), { score, colour, label });
     },
-    async listSpaceResults() {
-      return [...pages.values()];
+    async listSpaceResults(spaceId) {
+      return [...pages.values()].filter((p) => spaceId == null || String(p.spaceId) === String(spaceId));
+    },
+    // ---- automatic scanning ----
+    unreadable: new Map(),
+    runs: new Map(),
+    state: new Map(),
+    async pagesLinkingIssue(key) {
+      return [...links].filter(([, l]) => (l?.issueKeys ?? []).includes(String(key).toUpperCase())).map(([id]) => id);
+    },
+    async trackedIssueKeys() {
+      return [...new Set([...links.values()].flatMap((l) => l?.issueKeys ?? []))].sort();
+    },
+    async knownPageIds(ids) {
+      return new Set((ids ?? []).map(String).filter((id) => pages.has(id)));
+    },
+    async scannedPages() {
+      return [...pages.values()].map((p) => ({ pageId: p.pageId, spaceId: p.spaceId, lastEditedAt: p.lastEditedAt }));
+    },
+    async recordUnreadable(spaceId, spaceKey) {
+      const prev = this.unreadable.get(String(spaceId));
+      this.unreadable.set(String(spaceId), { spaceId: String(spaceId), spaceKey: spaceKey ?? prev?.spaceKey ?? null, pagesSeen: (prev?.pagesSeen ?? 0) + 1 });
+    },
+    async listUnreadableSpaces() {
+      return [...this.unreadable.values()];
+    },
+    async startRun({ runId, kind, spaceId = null }) {
+      this.runs.set(runId, { runId, kind, spaceId, startedAt: now().toISOString(), endedAt: null, queued: 0, scanned: 0, skipped: 0, unreadable: 0, failed: 0, requeued: 0 });
+    },
+    async addRunCounts(runId, counts) {
+      const r = this.runs.get(runId);
+      if (!r) return;
+      for (const [k, v] of Object.entries(counts ?? {})) if (k in r && typeof r[k] === 'number') r[k] += Number(v) || 0;
+      r.endedAt = now().toISOString();
+    },
+    async latestRun({ spaceId = null } = {}) {
+      const all = [...this.runs.values()].filter((r) => !spaceId || r.spaceId === String(spaceId));
+      return all.at(-1) ?? null;
+    },
+    async getState(key) {
+      return this.state.has(key) ? structuredClone(this.state.get(key)) : null;
+    },
+    async setState(key, value) {
+      this.state.set(key, structuredClone(value));
     },
     async addConfirmation(pageId, ids, accountId) {
       this.writes++;
