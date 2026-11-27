@@ -397,6 +397,16 @@ export function createStore({ sql = defaultSql, migrationRunner = defaultRunner,
       );
     },
 
+    /** Forgets everything stored for these pages (used by "Remove demo data"). */
+    async deletePageResults(pageIds) {
+      await store.ensureSchema();
+      for (const id of new Set((pageIds ?? []).map(String))) {
+        for (const table of ['pages', 'evidence', 'confirmations', 'links']) {
+          await run(`DELETE FROM ${table} WHERE page_id = ?`, id);
+        }
+      }
+    },
+
     /** Number of other pages linking to this one (by id or by title). */
     async countInboundLinks(pageId, title) {
       await store.ensureSchema();

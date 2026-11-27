@@ -166,6 +166,73 @@ export function createJiraClient({ request }) {
       return [...found.values()].slice(0, maxIssues);
     },
 
+    // ---- settings + demo data ----
+
+    /** Is Jira connected to this installation? (GET /rest/api/3/serverInfo as the app) */
+    async isConnected() {
+      try {
+        const res = await request({ product: 'jira', path: '/rest/api/3/serverInfo' });
+        return res.ok;
+      } catch {
+        return false;
+      }
+    },
+
+    /** Projects the user can see (for the demo project picker). */
+    async listProjects() {
+      const res = await request({ product: 'jira', as: 'user', path: '/rest/api/3/project/search?maxResults=50&orderBy=key' });
+      if (!res.ok) throw httpError(res, 'Jira project list');
+      return ((await readJson(res))?.values ?? []).map((p) => ({ key: p.key, name: p.name, type: p.projectTypeKey }));
+    },
+
+    /** Issue types the user can create in a project: [{id, name}]. */
+    async projectIssueTypes(projectKey) {
+      const res = await request({ product: 'jira', as: 'user', path: `/rest/api/3/issue/createmeta/${enc(projectKey)}/issuetypes` });
+      if (!res.ok) throw httpError(res, `Jira createmeta ${projectKey}`);
+      const body = (await readJson(res)) ?? {};
+      return (body.issueTypes ?? body.values ?? []).filter((t) => !t.subtask).map((t) => ({ id: String(t.id), name: t.name }));
+    },
+
+    /** POST /rest/api/3/issue as the user (write:jira-work). */
+    async createIssue({ projectKey, issueTypeId, summary, text }) {
+      const fields = { project: { key: projectKey }, issuetype: { id: String(issueTypeId) }, summary };
+      if (text) fields.description = { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] };
+      const res = await request({ product: 'jira', as: 'user', method: 'POST', path: '/rest/api/3/issue', body: { fields } });
+      if (!res.ok) throw httpError(res, `Jira create issue in ${projectKey}`);
+      const j = await readJson(res);
+      return { id: String(j.id), key: j.key };
+    },
+
+    /** Moves an issue to the first transition whose target status category is Done. */
+    async transitionToDone(issueKey) {
+      const res = await request({ product: 'jira', as: 'user', path: `/rest/api/3/issue/${enc(issueKey)}/transitions` });
+      if (!res.ok) throw httpError(res, `Jira transitions ${issueKey}`);
+      const t = ((await readJson(res))?.transitions ?? []).find((x) => x?.to?.statusCategory?.key === 'done');
+      if (!t) throw new Error(`No transition to Done for ${issueKey}`);
+      const r2 = await request({ product: 'jira', as: 'user', method: 'POST', path: `/rest/api/3/issue/${enc(issueKey)}/transitions`, body: { transition: { id: String(t.id) } } });
+      if (!r2.ok) throw httpError(r2, `Jira transition ${issueKey}`);
+      return true;
+    },
+
+    /** POST /rest/api/3/issue/{key}/remotelink as the user (write:jira-work). */
+    async createRemoteLink(issueKey, { globalId, url, title, relationship = 'mentioned in' }) {
+      const body = { relationship, object: { url, title } };
+      if (globalId) {
+        body.globalId = globalId;
+        body.application = { type: 'com.atlassian.confluence', name: 'Confluence' };
+      }
+      const res = await request({ product: 'jira', as: 'user', method: 'POST', path: `/rest/api/3/issue/${enc(issueKey)}/remotelink`, body });
+      if (!res.ok) throw httpError(res, `Jira remote link ${issueKey}`);
+      return true;
+    },
+
+    /** DELETE /rest/api/3/issue/{key} as the user (write:jira-work). 404 counts as done. */
+    async deleteIssue(issueKey) {
+      const res = await request({ product: 'jira', as: 'user', method: 'DELETE', path: `/rest/api/3/issue/${enc(issueKey)}` });
+      if (!res.ok && res.status !== 404) throw httpError(res, `Jira delete issue ${issueKey}`);
+      return true;
+    },
+
     /** Remote links of one issue (empty on 403/404). */
     async getRemoteLinks(issueKey) {
       const res = await request({ product: 'jira', path: `/rest/api/3/issue/${enc(issueKey)}/remotelink` });

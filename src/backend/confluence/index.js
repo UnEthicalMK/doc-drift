@@ -98,6 +98,65 @@ export function createConfluenceClient({ request }) {
       return ((await readJson(res))?.results ?? []).length > 0;
     },
 
+    // ---- demo data (all writes run as the clicking site admin) ----
+
+    /**
+     * True when the CALLING USER is a Confluence (site) admin: v1
+     * GET /wiki/rest/api/user/current?expand=operations lists
+     * { operation: 'administer', targetType: 'application' } (verified on the dev site).
+     * Scope read:confluence-user.
+     */
+    async isSiteAdmin() {
+      const res = await request({ product: 'confluence', as: 'user', path: '/wiki/rest/api/user/current?expand=operations' });
+      if (!res.ok) return false;
+      return hasOp(await readJson(res), 'administer', 'application');
+    },
+
+    /** A space by key, or null (as the user). */
+    async getSpaceByKey(key) {
+      const res = await request({ product: 'confluence', as: 'user', path: `/wiki/api/v2/spaces?keys=${enc(key)}&limit=1` });
+      if (!res.ok) throw httpError(res, 'Confluence get space');
+      const s = ((await readJson(res))?.results ?? [])[0];
+      return s ? { id: String(s.id), key: s.key, homepageId: s.homepageId ? String(s.homepageId) : null } : null;
+    },
+
+    /** POST /wiki/api/v2/spaces (scope write:space:confluence), as the user. */
+    async createSpace({ name, key, description }) {
+      const body = { name, key, description: { value: description, representation: 'plain' } };
+      const res = await request({ product: 'confluence', as: 'user', method: 'POST', path: '/wiki/api/v2/spaces', body });
+      if (!res.ok) throw httpError(res, 'Confluence create space');
+      const s = await readJson(res);
+      return { id: String(s.id), key: s.key, homepageId: s.homepageId ? String(s.homepageId) : null };
+    },
+
+    /** POST /wiki/api/v2/pages (scope write:page:confluence), as the user. */
+    async createPage({ spaceId, parentId, title, storage }) {
+      const body = { spaceId: String(spaceId), status: 'current', title, body: { representation: 'storage', value: storage } };
+      if (parentId) body.parentId = String(parentId);
+      const res = await request({ product: 'confluence', as: 'user', method: 'POST', path: '/wiki/api/v2/pages', body });
+      if (!res.ok) throw httpError(res, `Confluence create page "${title}"`);
+      const p = await readJson(res);
+      const url = p?._links?.base && p?._links?.webui ? `${p._links.base}${p._links.webui}` : null;
+      return { id: String(p.id), title: p.title, url };
+    },
+
+    /** DELETE /wiki/api/v2/pages/{id} (to trash; scope delete:page:confluence), as the user. 404 counts as done. */
+    async deletePage(pageId) {
+      const res = await request({ product: 'confluence', as: 'user', method: 'DELETE', path: `/wiki/api/v2/pages/${enc(pageId)}` });
+      if (!res.ok && res.status !== 404) throw httpError(res, `Confluence delete page ${pageId}`);
+      return true;
+    },
+
+    /**
+     * v1 DELETE /wiki/rest/api/space/{key} (v2 has no delete; runs as a long
+     * task; scope delete:space:confluence), as the user. 404 counts as done.
+     */
+    async deleteSpace(key) {
+      const res = await request({ product: 'confluence', as: 'user', method: 'DELETE', path: `/wiki/rest/api/space/${enc(key)}` });
+      if (!res.ok && res.status !== 404) throw httpError(res, `Confluence delete space ${key}`);
+      return true;
+    },
+
     /** One page of spaces, as the app. */
     async listSpacesPage(cursor) {
       const path = `/wiki/api/v2/spaces?status=current&limit=${PAGE_LIMIT}` + (cursor ? `&cursor=${enc(cursor)}` : '');

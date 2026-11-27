@@ -3,6 +3,8 @@ import { realDeps } from './deps.js';
 import { scanPage } from './scan/index.js';
 import { getStatus, markStillAccurate, undoStillAccurate } from './actions.js';
 import { getDashboard, scanSpaceNow, scanBatchAsUser } from './scan/auto.js';
+import { getSettings } from './settings.js';
+import { loadDemo, removeDemo } from './demo.js';
 
 const resolver = new Resolver();
 
@@ -28,5 +30,10 @@ resolver.define('undoStillAccurate', (req) => undoStillAccurate(req, realDeps())
 resolver.define('getDashboard', (req) => getDashboard(req, realDeps()));
 resolver.define('scanSpaceNow', (req) => scanSpaceNow(req, realDeps()));
 resolver.define('scanBatchAsUser', (req) => scanBatchAsUser(req, realDeps()));
+
+/** Settings page, "Load demo data" and "Remove demo data" (site admins only). */
+resolver.define('getSettings', (req) => getSettings(req, realDeps()));
+resolver.define('loadDemo', (req) => loadDemo(req, realDeps()));
+resolver.define('removeDemo', (req) => removeDemo(req, realDeps()));
 
 export const handler = resolver.getDefinitions();
