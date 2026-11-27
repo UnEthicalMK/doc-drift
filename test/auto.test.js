@@ -90,6 +90,12 @@ function fakeConfluence({
     async listPagesInSpace(spaceId, { maxPages = 500 } = {}) {
       return (spacePages[spaceId] ?? []).slice(0, maxPages).map((id) => ({ id: String(id) }));
     },
+    async getUserStatuses(ids) {
+      return new Map(ids.map((id) => [id, 'active']));
+    },
+    async pageTitleExists() {
+      return true;
+    },
     async canAdministerSpace() {
       this.adminChecks++;
       return typeof admin === 'function' ? admin(this.adminChecks) : admin;
@@ -108,6 +114,15 @@ function fakeJira({ issues = [], rateLimited = false, changedKeys = [], remoteLi
     async keysWithStatusChangeSince(keys, since) {
       this.since = since;
       return changedKeys.filter((k) => keys.includes(k));
+    },
+    async visibleProjectKeys(keys) {
+      return new Set(keys);
+    },
+    async incidentIssueTypeIds() {
+      return ['10006'];
+    },
+    async incidentsForPages() {
+      return [];
     },
     async getRemoteLinks(key) {
       return remoteLinks[key] ?? [];

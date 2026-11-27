@@ -11,6 +11,7 @@
 import { extractStorageLinks } from '../parsers/storageLinks.js';
 import { pageIdFromGlobalId } from './snapshot.js';
 import { scoreAndStorePage } from './index.js';
+import { gatherSignals, signalsForPage } from './signals.js';
 import { isRateLimited } from '../http.js';
 
 export const SCAN_QUEUE = 'doc-drift-scan';
@@ -111,26 +112,21 @@ export async function scanBatch(items, deps, { deadline = Infinity, nowMs = () =
     }
   }
 
-  // 2. One Jira lookup for every unique key in the batch.
-  const allKeys = [...new Set(fetched.flatMap(({ page }) => extractStorageLinks(page.body?.storage?.value ?? '').issueKeys))];
-  let jiraIssues = [];
-  if (allKeys.length) {
-    if (!jira) jiraIssues = null;
-    else {
-      try {
-        const r = await jira.fetchIssuesByKeys(allKeys);
-        jiraIssues = r.issues;
-        out.jiraQueries = r.queries ?? 0;
-      } catch (e) {
-        if (isRateLimited(e)) {
-          rateLimited(e, fetched.map((f) => f.item));
-          return out;
-        }
-        console.log(`doc-drift scan: Jira lookup failed (${e.status ?? e.message}); scoring without Jira`);
-        jiraIssues = null;
-      }
+  // 2. One batched gathering of all other signals: Jira status (one bounded
+  //    lookup for every unique key), visible projects, incidents, owner status,
+  //    broken page-title links.
+  let g;
+  try {
+    g = await gatherSignals(fetched.map((f) => f.page), { ...deps, jira: jira ?? null }, { as: 'app' });
+  } catch (e) {
+    if (isRateLimited(e)) {
+      rateLimited(e, fetched.map((f) => f.item));
+      return out;
     }
+    throw e;
   }
+  out.jiraQueries = g.jiraQueries ?? 0;
+  if (g.notes.length) console.log(`doc-drift scan: notes ${g.notes.join(', ')}`);
 
   // 3. Score and store each page.
   for (let i = 0; i < fetched.length; i++) {
@@ -140,7 +136,7 @@ export async function scanBatch(items, deps, { deadline = Infinity, nowMs = () =
       break;
     }
     try {
-      await scoreAndStorePage(page, { jiraIssues }, deps);
+      await scoreAndStorePage(page, signalsForPage(page, g), deps);
       out.scanned++;
     } catch (e) {
       out.failed++;
@@ -434,28 +430,27 @@ export async function scanBatchAsUser({ context, payload }, deps, { cap = 2000, 
     }
   }
 
-  // 2. One bounded Jira lookup for the whole step.
-  const keys = [...new Set(fetched.flatMap((p) => extractStorageLinks(p.body?.storage?.value ?? '').issueKeys))];
-  let jiraIssues = [];
-  if (keys.length) {
+  // 2. One batched gathering of signals for the whole step (reading Confluence as the user).
+  let sig = null;
+  if (fetched.length) {
     try {
-      jiraIssues = (await deps.jira.fetchIssuesByKeys(keys)).issues;
+      sig = await gatherSignals(fetched, deps, { as: 'user' });
     } catch (e) {
       if (isRateLimited(e)) {
         // Nothing stored yet for this step: resume from the same offset after the delay.
-        return finishUserStep({ deps, runId, spaceId, total, next: offset, counts: { scanned: 0, skipped: 0, unreadable: 0, failed: 0 }, retryAfter: e.retryAfter ?? DEFAULT_RETRY_SECONDS, fetched: [], jiraIssues: [] });
+        return finishUserStep({ deps, runId, spaceId, total, next: offset, counts: { scanned: 0, skipped: 0, unreadable: 0, failed: 0 }, retryAfter: e.retryAfter ?? DEFAULT_RETRY_SECONDS, fetched: [], sig: null });
       }
-      jiraIssues = null; // score without Jira rather than marking issues deleted
+      throw e;
     }
   }
-  return finishUserStep({ deps, runId, spaceId, total, next: offset + read, counts, retryAfter: null, fetched, jiraIssues });
+  return finishUserStep({ deps, runId, spaceId, total, next: offset + read, counts, retryAfter: null, fetched, sig });
 }
 
-async function finishUserStep({ deps, runId, spaceId, total, next, counts, retryAfter, fetched, jiraIssues }) {
+async function finishUserStep({ deps, runId, spaceId, total, next, counts, retryAfter, fetched, sig }) {
   for (const page of fetched) {
     try {
       if (hasIgnoreLabel(page)) counts.skipped++;
-      await scoreAndStorePage(page, { jiraIssues }, deps);
+      await scoreAndStorePage(page, signalsForPage(page, sig), deps);
       counts.scanned++;
     } catch (e) {
       counts.failed++;

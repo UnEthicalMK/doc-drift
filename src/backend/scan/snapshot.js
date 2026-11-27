@@ -105,9 +105,16 @@ export function buildPageSnapshot(input = {}) {
     if (issue?.key) found.set(String(issue.key).toUpperCase(), issue);
   }
 
+  // A key Jira did not return is "deleted" only when its project is visible to
+  // the app; a key from a project the app can't see is unknown (exists: null),
+  // never broken. Without project info (older callers) missing means deleted.
+  const visible = input.visibleProjects instanceof Set ? input.visibleProjects : null;
   const mentionedIssues = normaliseKeys(input.links?.issueKeys).map((key) => {
     const issue = found.get(key);
-    if (!issue) return { key, statusCategory: null, statusCategoryChangedAt: null, exists: false };
+    if (!issue) {
+      const exists = visible ? (visible.has(key.split('-')[0]) ? false : null) : false;
+      return { key, statusCategory: null, statusCategoryChangedAt: null, exists };
+    }
     return {
       key,
       statusCategory: statusCategoryOf(issue),
@@ -121,13 +128,17 @@ export function buildPageSnapshot(input = {}) {
   for (const inc of input.incidents ?? []) {
     const key = inc?.key ? String(inc.key).toUpperCase() : null;
     if (!key || seen.has(key)) continue;
-    if (!(inc.remoteLinks ?? []).some((l) => remoteLinkTargetsPage(l, pageId))) continue;
+    const linked = (inc.remoteLinks ?? []).some((l) => remoteLinkTargetsPage(l, pageId));
+    const mentioned = (inc.descriptionPageIds ?? []).map(String).includes(pageId);
+    if (!linked && !mentioned) continue;
     seen.add(key);
     incidentLinks.push({ key, createdAt: inc.fields?.created ?? inc.createdAt ?? null });
   }
 
   const owner = input.owner ?? {};
-  const brokenRefs = (input.missingPageRefs ?? []).map((id) => ({ kind: 'page', id: String(id) }));
+  const brokenRefs = (input.missingPageRefs ?? []).map((r) =>
+    typeof r === 'object' && r ? { kind: 'page', id: String(r.id), ...(r.title ? { title: r.title } : {}) } : { kind: 'page', id: String(r) }
+  );
 
   return {
     pageId,
