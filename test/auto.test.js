@@ -481,3 +481,26 @@ describe('leak guard', () => {
     assert.deepEqual(d.pages, []);
   });
 });
+
+describe('Forge SQL install limits', () => {
+  test('every queued event carries a concurrency limit', async () => {
+    const queue = fakeQueue();
+    await enqueuePages(Array.from({ length: 45 }, (_, i) => String(i + 1)), { queue });
+    assert.ok(queue.events.every((e) => e.concurrency?.key === 'doc-drift-scan' && e.concurrency?.limit === 2));
+  });
+
+  test('"Limits for the current installation have been exceeded" re-queues instead of failing', async () => {
+    const store = memoryStore();
+    let saves = 0;
+    const orig = store.savePageResult.bind(store);
+    store.savePageResult = async (...a) => {
+      if (++saves === 2) throw new Error('Limits for the current installation have been exceeded');
+      return orig(...a);
+    };
+    const r = await scanBatch(['1', '2', '3'], { confluence: fakeConfluence(), jira: fakeJira(), store });
+    assert.equal(r.scanned, 1);
+    assert.equal(r.failed, 0);
+    assert.deepEqual(r.requeue.map((i) => i.id), ['2', '3']);
+    assert.equal(r.retryAfter, 30);
+  });
+});
