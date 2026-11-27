@@ -447,6 +447,10 @@ export async function scanBatchAsUser({ context, payload }, deps, { cap = 2000, 
 }
 
 async function finishUserStep({ deps, runId, spaceId, total, next, counts, retryAfter, fetched, sig }) {
+  if (sig) {
+    const evidence = { incidents: sig.incidents.length, ownersChecked: sig.ownerStatus.size, brokenPageLinks: [...sig.brokenPagesById.values()].flat().length };
+    console.log(`doc-drift user scan signals: run=${runId} ${JSON.stringify(evidence)} notes=[${sig.notes.join(', ')}]`);
+  }
   for (const page of fetched) {
     try {
       if (hasIgnoreLabel(page)) counts.skipped++;
