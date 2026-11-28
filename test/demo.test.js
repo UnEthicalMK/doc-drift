@@ -7,7 +7,7 @@ import { memoryStore } from './helpers.js';
 
 const ctx = { accountId: '712020:admin' };
 
-function fakes({ admin = true, incidentTypes = true, existingSpace = null, failOn = null } = {}) {
+function fakes({ admin = true, incidentTypes = true, existingSpace = null, failOn = null, remoteLinks = {} } = {}) {
   const log = [];
   let n = 0;
   const maybeFail = (step) => {
@@ -64,6 +64,9 @@ function fakes({ admin = true, incidentTypes = true, existingSpace = null, failO
     async deleteIssue(key) {
       log.push(['deleteIssue', key]);
     },
+    async getRemoteLinks(key) {
+      return typeof remoteLinks === 'function' ? remoteLinks(key) : remoteLinks[key] ?? [];
+    },
     async isConnected() {
       return true;
     },
@@ -85,7 +88,7 @@ describe('Load demo data', () => {
 
   test('creates the space, issues and pages, then moves/links/deletes AFTER the pages exist', async () => {
     const d = fakes();
-    await d.store.setState('confluence_app_id', 'abc-123');
+    await d.store.setState('confluence_app_ids', ['abc-123']);
     const r = await loadDemo({ context: ctx, payload: { projectKey: 'PLAT', incidentProjectKey: 'ITS' } }, d);
     assert.equal(r.status, 'loaded');
     const ops = d.log.map((l) => l[0]);
@@ -115,6 +118,34 @@ describe('Load demo data', () => {
     assert.deepEqual(d.log.find((l) => l[0] === 'deleteIssue'), ['deleteIssue', 'PLAT-2']);
     // the demo pages are queued for scanning
     assert.equal(d.queue.pushed[0].body.pages.length, 4);
+  });
+
+  test("with no known app-link id, it learns Confluence's id from issue A's link to the runbook", async () => {
+    let runbookId = null;
+    const d = fakes({
+      remoteLinks: (key) => (key === 'PLAT-1' && runbookId
+        ? [{ application: { type: 'com.atlassian.confluence' }, globalId: `appId=a11ce001-0000&pageId=${runbookId}` },
+           { application: { type: 'com.atlassian.confluence' }, globalId: 'appId=dead0002-0000&pageId=42' }]
+        : []),
+    });
+    const create = d.confluence.createPage;
+    d.confluence.createPage = async (p) => {
+      const r = await create(p);
+      if (p.title === DEMO_PAGES.runbook) runbookId = r.id;
+      return r;
+    };
+    const r = await loadDemo({ context: ctx, payload: { projectKey: 'PLAT', incidentProjectKey: 'ITS' } }, d);
+    const link = d.log.find((l) => l[0] === 'createRemoteLink');
+    assert.equal(link[2].globalId, `appId=a11ce001-0000&pageId=${r.state.created.pages.escalation.id}`);
+    assert.deepEqual(await d.store.getState('confluence_app_ids'), ['a11ce001-0000']);
+  });
+
+  test('with no app-link id to learn, the incident links to the page by URL only', async () => {
+    const d = fakes();
+    await loadDemo({ context: ctx, payload: { projectKey: 'PLAT', incidentProjectKey: 'ITS' } }, d);
+    const link = d.log.find((l) => l[0] === 'createRemoteLink');
+    assert.equal(link[2].globalId, null);
+    assert.match(link[2].url, /\/pages\/\d+$/);
   });
 
   test('a second click does not duplicate anything', async () => {

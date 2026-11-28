@@ -13,6 +13,7 @@
 // app_state as soon as it exists, so a second click never duplicates and a
 // failed run resumes where it stopped. "Remove" deletes only recorded ids.
 import { enqueuePages } from './scan/auto.js';
+import { appIdFromRemoteLinks, knownAppIds, rememberAppId } from './scan/signals.js';
 
 export const DEMO_SPACE_KEY = 'DOCDRIFT';
 export const DEMO_SPACE_NAME = 'Doc Drift demo';
@@ -150,7 +151,18 @@ export async function loadDemo({ context, payload }, deps) {
     await save();
   }
   if (!c.incidentLinked) {
-    const appId = await store.getState('confluence_app_id');
+    // Confluence's app-link id: from a verified link if known, else from the link
+    // Confluence just added to issue A for the runbook's Jira macro (best effort).
+    let appIds = await knownAppIds(store);
+    if (!appIds.length) {
+      try {
+        const id = appIdFromRemoteLinks(await jira.getRemoteLinks(c.issueA.key), [c.pages.runbook.id]);
+        if (id) appIds = await rememberAppId(store, id);
+      } catch {
+        // fine: the URL-only link below still works
+      }
+    }
+    const appId = appIds[0] ?? null;
     const page = c.pages.escalation;
     await jira.createRemoteLink(c.incident.key, {
       globalId: appId ? `appId=${appId}&pageId=${page.id}` : null,

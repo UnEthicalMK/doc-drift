@@ -8,21 +8,27 @@ import { buildKeyJql, normaliseKeys } from '../scan/snapshot.js';
 export const ISSUE_FIELDS = ['status', 'statuscategorychangedate'];
 const KEYS_PER_QUERY = 50;
 const BULKFETCH_MAX = 100;
+const GLOBALS_PER_QUERY = 100;
 const PROJECT_KEY_RE = /^[A-Z][A-Z0-9_]+$/;
 
-/** JQL date literal "yyyy/MM/dd HH:mm" (UTC) from an ISO timestamp. */
-export function jqlDate(iso) {
+/**
+ * Timezone-free JQL lower bound for a timestamp: a relative "-Nm" (minutes before now).
+ * Absolute JQL dates ("yyyy/MM/dd HH:mm") are read in the caller's Jira timezone, so a
+ * UTC literal on a site in UTC-5 lands five hours late and silently drops results.
+ * Rounded up by a minute, so it can include up to ~2 minutes more than asked; callers
+ * compare exact timestamps afterwards (the scorer does, per page).
+ */
+export function jqlDate(iso, nowMs = Date.now()) {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) throw new Error('jqlDate needs a valid timestamp');
-  const d = new Date(ms);
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getUTCFullYear()}/${p(d.getUTCMonth() + 1)}/${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+  const minutes = Math.max(1, Math.ceil((nowMs - ms) / 60000) + 1);
+  return `-${minutes}m`;
 }
 
 /**
- * @param {{request: import('../http.js').Requester}} deps
+ * @param {{request: import('../http.js').Requester, now?: () => number}} deps
  */
-export function createJiraClient({ request }) {
+export function createJiraClient({ request, now = () => Date.now() }) {
   const searchAll = async (jql, fields, { maxIssues = 1000 } = {}) => {
     const issues = [];
     let nextPageToken;
@@ -88,10 +94,10 @@ export function createJiraClient({ request }) {
      * @returns {Promise<string[]>}
      */
     async keysWithStatusChangeSince(keys, sinceIso) {
-      const since = jqlDate(sinceIso);
+      const since = jqlDate(sinceIso, now());
       const out = [];
       for (const q of buildKeyJql(keys, { chunkSize: KEYS_PER_QUERY })) {
-        const jql = q.replace(' ORDER BY key', ` AND statusCategoryChangedDate >= "${since}" ORDER BY key`);
+        const jql = q.replace(' ORDER BY key', ` AND statusCategoryChangedDate >= ${since} ORDER BY key`);
         try {
           out.push(...(await searchAll(jql, ['statuscategorychangedate'])).map((i) => i.key));
         } catch (e) {
@@ -131,25 +137,28 @@ export function createJiraClient({ request }) {
 
     /**
      * Incidents that cite any of these pages, created at/after `createdAfter`:
-     *  a) remote-linked to a page: issuesWithRemoteLinksByGlobalId (needs Confluence's appId);
+     *  a) remote-linked to a page: issuesWithRemoteLinksByGlobalId (needs Confluence's app-link ids;
+     *     a site can have more than one, so every known id is tried);
      *  b) mentioning the page id in text (verified against the description).
      * Bounded by incident issue types (and the date for text search); at most `maxIssues`.
      * @returns {Promise<{key: string, fields: {created: string}, remoteLinks: object[], descriptionPageIds: string[]}[]>}
      */
-    async incidentsForPages({ pageIds, appId, typeIds, createdAfter, maxIssues = 50 }) {
+    async incidentsForPages({ pageIds, appIds, appId, typeIds, createdAfter, maxIssues = 50 }) {
       const ids = [...new Set((pageIds ?? []).map(String))].filter((id) => /^\d+$/.test(id)).slice(0, 100);
       const types = (typeIds ?? []).map(String).filter((t) => /^\d+$/.test(t));
       if (!ids.length || !types.length) return [];
       const typeClause = `issuetype in (${types.join(', ')})`;
-      const since = createdAfter ? ` AND created >= "${jqlDate(createdAfter)}"` : '';
+      const since = createdAfter ? ` AND created >= ${jqlDate(createdAfter, now())}` : '';
       const found = new Map();
 
-      if (appId && /^[0-9a-f-]{8,64}$/i.test(appId)) {
-        const globals = ids.map((id) => `"appId=${appId}&pageId=${id}"`).join(', ');
-        const hits = await searchAll(`issue in issuesWithRemoteLinksByGlobalId(${globals}) AND ${typeClause}${since} ORDER BY created DESC`, ['created'], { maxIssues });
-        for (const i of hits) found.set(i.key, { key: i.key, fields: { created: i.fields?.created ?? null }, remoteLinks: [], descriptionPageIds: [] });
-        for (const inc of [...found.values()].slice(0, maxIssues)) inc.remoteLinks = await this.getRemoteLinks(inc.key);
+      const apps = [...new Set([...(appIds ?? []), ...(appId ? [appId] : [])])].filter((a) => /^[0-9a-f-]{8,64}$/i.test(String(a)));
+      const globals = apps.flatMap((a) => ids.map((id) => `"appId=${a}&pageId=${id}"`));
+      for (let i = 0; i < globals.length && found.size < maxIssues; i += GLOBALS_PER_QUERY) {
+        const chunk = globals.slice(i, i + GLOBALS_PER_QUERY).join(', ');
+        const hits = await searchAll(`issue in issuesWithRemoteLinksByGlobalId(${chunk}) AND ${typeClause}${since} ORDER BY created DESC`, ['created'], { maxIssues });
+        for (const h of hits) found.set(h.key, { key: h.key, fields: { created: h.fields?.created ?? null }, remoteLinks: [], descriptionPageIds: [] });
       }
+      for (const inc of [...found.values()].slice(0, maxIssues)) inc.remoteLinks = await this.getRemoteLinks(inc.key);
 
       if (since) {
         const text = ids.map((id) => `text ~ "\\"${id}\\""`).join(' OR ');

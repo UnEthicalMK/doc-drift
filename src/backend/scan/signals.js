@@ -38,13 +38,34 @@ export function ownerActiveFrom(status) {
 }
 
 /** Confluence's appId inside remote-link globalIds, learned from any Confluence remote link. */
-export function appIdFromRemoteLinks(links) {
+export function appIdFromRemoteLinks(links, pageIds = null) {
+  const want = pageIds ? new Set([...pageIds].map(String)) : null;
   for (const l of links ?? []) {
     if (l?.application?.type !== 'com.atlassian.confluence') continue;
     const m = /(?:^|&)appId=([0-9a-f-]{8,64})(?:&|$)/i.exec(l.globalId ?? '');
-    if (m) return m[1];
+    if (!m) continue;
+    // Only trust a link that points at a page we just read: older issues can carry
+    // links from a previous Confluence app link with a different (dead) appId.
+    if (want && !want.has(pageIdFromGlobalId(l.globalId))) continue;
+    return m[1];
   }
   return null;
+}
+
+export const APP_IDS_KEY = 'confluence_app_ids';
+const MAX_APP_IDS = 3;
+
+/** Confluence app-link ids learned from verified remote links, newest first. */
+export async function knownAppIds(store) {
+  const ids = await store.getState(APP_IDS_KEY);
+  return Array.isArray(ids) ? ids : [];
+}
+
+/** Remember a verified Confluence app-link id (newest first, at most 3). */
+export async function rememberAppId(store, id) {
+  const ids = [id, ...(await knownAppIds(store)).filter((x) => x !== id)].slice(0, MAX_APP_IDS);
+  await store.setState(APP_IDS_KEY, ids);
+  return ids;
 }
 
 /**
@@ -97,19 +118,21 @@ export async function gatherSignals(pages, deps, { as = 'app' } = {}) {
     try {
       const typeIds = await cached(store, 'incident_issue_type_ids', () => jira.incidentIssueTypeIds());
       if (typeIds.length) {
-        let appId = await store.getState('confluence_app_id');
-        if (!appId) {
+        let appIds = await knownAppIds(store);
+        if (!appIds.length) {
+          const pageIds = pages.map((p) => String(p.id));
           for (const key of allKeys.slice(0, 3)) {
-            appId = appIdFromRemoteLinks(await jira.getRemoteLinks(key));
-            if (appId) {
-              await store.setState('confluence_app_id', appId);
+            const id = appIdFromRemoteLinks(await jira.getRemoteLinks(key), pageIds);
+            if (id) {
+              appIds = await rememberAppId(store, id);
               break;
             }
           }
         }
         const edits = pages.map((p) => Date.parse(p.version?.createdAt ?? '')).filter(Number.isFinite);
         const createdAfter = edits.length ? new Date(Math.min(...edits)).toISOString() : null;
-        incidents = await jira.incidentsForPages({ pageIds: pages.map((p) => String(p.id)), appId, typeIds, createdAfter });
+        incidents = await jira.incidentsForPages({ pageIds: pages.map((p) => String(p.id)), appIds, typeIds, createdAfter });
+        console.log(`doc-drift incident lookup: pages=${pages.length} types=${typeIds.length} appIds=${appIds.length} found=${incidents.length}`);
       }
     } catch (e) {
       if (isRateLimited(e)) throw e;

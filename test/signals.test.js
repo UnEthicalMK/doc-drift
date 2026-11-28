@@ -124,17 +124,31 @@ describe('Incident cited it', () => {
     );
     assert.deepEqual(deps.jira.calls.incidents, {
       pageIds: ['1', '2'],
-      appId: null,
+      appIds: [],
       typeIds: ['10006', '10037'],
       createdAfter: '2026-11-10T00:00:00.000Z',
     });
   });
 
-  test("Confluence's appId is learned once from a mentioned issue's remote links and stored", async () => {
+  test("Confluence's app-link id is learned from a link to a page in this batch and stored", async () => {
+    const deps = fakes({ remoteLinks: { 'PLAT-1': [linkTo(1)] }, issues: [{ key: 'PLAT-1', fields: {} }] });
+    await gatherSignals([page(1, macro('PLAT-1'))], deps);
+    assert.deepEqual(deps.jira.calls.incidents.appIds, [APP_ID]);
+    assert.deepEqual(await deps.store.getState('confluence_app_ids'), [APP_ID]);
+  });
+
+  test('a link to a page outside the batch (maybe an old app link) is not trusted', async () => {
     const deps = fakes({ remoteLinks: { 'PLAT-1': [linkTo(5)] }, issues: [{ key: 'PLAT-1', fields: {} }] });
     await gatherSignals([page(1, macro('PLAT-1'))], deps);
-    assert.equal(deps.jira.calls.incidents.appId, APP_ID);
-    assert.equal(await deps.store.getState('confluence_app_id'), APP_ID);
+    assert.deepEqual(deps.jira.calls.incidents.appIds, []);
+    assert.equal(await deps.store.getState('confluence_app_ids'), null);
+  });
+
+  test('the old single stored appId is ignored (it may be a dead app link)', async () => {
+    const deps = fakes();
+    await deps.store.setState('confluence_app_id', 'ba4525e9-6d06-3a39-967a-f82093b4d003');
+    await gatherSignals([page(1, '')], deps);
+    assert.deepEqual(deps.jira.calls.incidents.appIds, []);
   });
 });
 
@@ -217,6 +231,23 @@ describe('clients for the new signals', () => {
     assert.deepEqual(await createJiraClient({ request }).incidentIssueTypeIds(), ['10006', '10037']);
   });
 
+  test('incident search tries every known Confluence app-link id', async () => {
+    const jqls = [];
+    const request = fakeRequester(({ path, body }) => {
+      if (path === '/rest/api/3/search/jql') {
+        jqls.push(body.jql);
+        return jsonResponse(200, { issues: [], isLast: true });
+      }
+    });
+    await createJiraClient({ request, now: () => Date.parse('2026-11-20T11:00:00.000Z') }).incidentsForPages({
+      pageIds: ['1001'],
+      appIds: ['aaaa-1111', 'bbbb-2222', 'bad id'],
+      typeIds: ['10006'],
+      createdAfter: '2026-11-20T10:00:00.000Z',
+    });
+    assert.ok(jqls[0].startsWith('issue in issuesWithRemoteLinksByGlobalId("appId=aaaa-1111&pageId=1001", "appId=bbbb-2222&pageId=1001")'));
+  });
+
   test('incident search JQL is bounded and only uses validated values', async () => {
     const jqls = [];
     const request = fakeRequester(({ path, body }) => {
@@ -233,14 +264,14 @@ describe('clients for the new signals', () => {
       }
       if (path === '/rest/api/3/issue/ITS-1/remotelink') return jsonResponse(200, [{ globalId: `appId=${APP_ID}&pageId=1001` }]);
     });
-    const r = await createJiraClient({ request }).incidentsForPages({
+    const r = await createJiraClient({ request, now: () => Date.parse('2026-11-20T11:00:00.000Z') }).incidentsForPages({
       pageIds: ['1001', 'x"); DROP'],
       appId: APP_ID,
       typeIds: ['10006', '10037', 'nope'],
       createdAfter: '2026-11-20T10:00:00.000Z',
     });
-    assert.equal(jqls[0], `issue in issuesWithRemoteLinksByGlobalId("appId=${APP_ID}&pageId=1001") AND issuetype in (10006, 10037) AND created >= "2026/11/20 10:00" ORDER BY created DESC`);
-    assert.equal(jqls[1], 'issuetype in (10006, 10037) AND created >= "2026/11/20 10:00" AND (text ~ "\\"1001\\"") ORDER BY created DESC');
+    assert.equal(jqls[0], `issue in issuesWithRemoteLinksByGlobalId("appId=${APP_ID}&pageId=1001") AND issuetype in (10006, 10037) AND created >= -61m ORDER BY created DESC`);
+    assert.equal(jqls[1], 'issuetype in (10006, 10037) AND created >= -61m AND (text ~ "\\"1001\\"") ORDER BY created DESC');
     assert.deepEqual(r.map((i) => [i.key, i.remoteLinks.length, i.descriptionPageIds]), [
       ['ITS-1', 1, []],
       ['ITS-2', 0, ['1001']],
@@ -256,7 +287,9 @@ describe('clients for the new signals', () => {
   });
 });
 
-test('appIdFromRemoteLinks reads only Confluence links', () => {
+test('appIdFromRemoteLinks reads only Confluence links, optionally only to given pages', () => {
+  assert.equal(appIdFromRemoteLinks([{ application: { type: 'com.atlassian.confluence' }, globalId: `appId=${APP_ID}&pageId=1` }], ['2']), null);
+  assert.equal(appIdFromRemoteLinks([{ application: { type: 'com.atlassian.confluence' }, globalId: `appId=${APP_ID}&pageId=2` }], ['2']), APP_ID);
   assert.equal(appIdFromRemoteLinks([{ application: { type: 'other' }, globalId: `appId=${APP_ID}&pageId=1` }]), null);
   assert.equal(appIdFromRemoteLinks([{ application: { type: 'com.atlassian.confluence' }, globalId: `appId=${APP_ID}&pageId=1` }]), APP_ID);
 });
