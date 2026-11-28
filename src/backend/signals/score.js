@@ -105,12 +105,14 @@ export function collectEvidence(snapshot, points = DEFAULT_POINTS) {
     const changedMs = parseTimestamp(issue.statusCategoryChangedAt);
     if (!editedKnown || !Number.isFinite(changedMs) || changedMs <= editedMs) continue;
     const done = isDone(issue.statusCategory);
+    const status = statusLabel(issue.statusCategory);
     evidence.push({
       id: `moved:${issue.key}:${toIso(changedMs)}`,
       signal: 'work-moved-on',
       points: done ? points.workMovedDone : points.workMovedOther,
-      message: `${issue.key} moved to ${statusLabel(issue.statusCategory)} on ${formatDay(changedMs)}. This page was last edited ${editedText}.`,
+      message: `${issue.key} moved to ${status} on ${formatDay(changedMs)}. This page was last edited ${editedText}.`,
       links: [{ kind: 'issue', key: issue.key }],
+      data: { key: issue.key, status, changedAt: toIso(changedMs), lastEditedAt: toIso(editedMs) },
     });
   }
 
@@ -127,6 +129,7 @@ export function collectEvidence(snapshot, points = DEFAULT_POINTS) {
       points: points.incidentCited,
       message: `${inc.key} linked this page on ${formatDay(createdMs)}. No edits since.`,
       links: [{ kind: 'issue', key: inc.key }],
+      data: { key: inc.key, createdAt: toIso(createdMs), lastEditedAt: toIso(editedMs) },
     });
   }
 
@@ -198,24 +201,42 @@ export function scorePage(snapshot, options = {}) {
 
   const labels = (snapshot?.labels ?? []).map((l) => String(typeof l === 'object' ? l?.name : l).toLowerCase());
   if (labels.includes(IGNORE_LABEL)) {
-    return { ...base, score: 0, colour: 'green', label: badgeLabel('green', 0), evidence: [], suppressed: [], ignored: true };
+    return { ...base, score: 0, colour: 'green', label: badgeLabel('green', 0), evidence: [], suppressed: [], allEvidence: [], ignored: true };
   }
 
-  const confirmed = new Set(snapshot?.confirmations ?? []);
   const all = collectEvidence(snapshot, points);
-  const active = all.filter((e) => !confirmed.has(e.id));
-  const suppressed = all.filter((e) => confirmed.has(e.id));
+  const final = finaliseEvidence(all, snapshot?.confirmations ?? [], points);
+  return { ...base, ...final, allEvidence: all, ignored: false };
+}
 
+/**
+ * Turns raw evidence (base points) plus confirmations into the badge result.
+ * Used by scorePage and to rescore stored evidence after a "Still accurate"
+ * click without a full rescan. Never mutates its input.
+ * @param {object[]} all evidence with base points
+ * @param {string[]} confirmations confirmed evidence ids
+ */
+export function finaliseEvidence(all, confirmations = [], options = {}) {
+  const points = { ...DEFAULT_POINTS, ...(options.points ?? options) };
+  const confirmed = new Set(confirmations);
+  const active = [];
+  const suppressed = [];
   // Broken references share one budget; extra items stay listed with 0 points.
   let brokenBudget = points.brokenRefMax;
-  for (const e of active) {
-    if (e.signal !== 'broken-reference') continue;
-    e.points = Math.max(0, Math.min(e.points, brokenBudget));
-    brokenBudget -= e.points;
+  for (const e of all ?? []) {
+    const copy = { ...e };
+    if (confirmed.has(copy.id)) {
+      suppressed.push(copy);
+      continue;
+    }
+    if (copy.signal === 'broken-reference') {
+      copy.points = Math.max(0, Math.min(copy.points, brokenBudget));
+      brokenBudget -= copy.points;
+    }
+    active.push(copy);
   }
-
   const raw = active.reduce((sum, e) => sum + e.points, 0);
   const score = Math.min(points.cap, raw);
   const colour = colourFor(score, points);
-  return { ...base, score, colour, label: badgeLabel(colour, active.length), evidence: active, suppressed, ignored: false };
+  return { score, colour, label: badgeLabel(colour, active.length), evidence: active, suppressed };
 }

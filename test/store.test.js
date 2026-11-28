@@ -50,20 +50,20 @@ const RESULT = {
   blastRadius: 3,
   ignored: false,
   evidence: [
-    { id: 'moved:PLAT-1:2026-11-03T10:00:00.000Z', signal: 'work-moved-on', points: 30, message: 'm1', links: [{ kind: 'issue', key: 'PLAT-1' }] },
+    { id: 'moved:PLAT-1:2026-11-03T10:00:00.000Z', signal: 'work-moved-on', points: 30, message: 'm1', links: [{ kind: 'issue', key: 'PLAT-1' }], data: { changedAt: '2026-11-03T10:00:00.000Z' } },
     { id: 'incident:INC-1', signal: 'incident-cited', points: 25, message: 'm2', links: [] },
   ],
 };
 
 describe('schema', () => {
-  test('four migrations, no AUTO_INCREMENT, no foreign keys', () => {
+  test('five migrations in order, no AUTO_INCREMENT, no foreign keys', () => {
     assert.deepEqual(
       MIGRATIONS.map(([n]) => n),
-      ['v001_create_pages', 'v002_create_evidence', 'v003_create_confirmations', 'v004_create_links']
+      ['v001_create_pages', 'v002_create_evidence', 'v003_create_confirmations', 'v004_create_links', 'v005_evidence_data']
     );
     for (const [, ddl] of MIGRATIONS) {
       assert.doesNotMatch(ddl, /AUTO_INCREMENT|FOREIGN KEY/i);
-      assert.match(ddl, /^CREATE TABLE IF NOT EXISTS/);
+      assert.match(ddl, /^(CREATE TABLE IF NOT EXISTS|ALTER TABLE \w+ ADD COLUMN)/);
     }
   });
 
@@ -77,7 +77,7 @@ describe('schema', () => {
     const store = createStore({ sql: fakeSql(), migrationRunner: runner });
     await store.ensureSchema();
     await store.ensureSchema();
-    assert.equal(runner.enqueued.length, 4);
+    assert.equal(runner.enqueued.length, 5);
     assert.equal(runner.runs, 1);
   });
 
@@ -125,6 +125,7 @@ describe('savePageResult', () => {
     ]);
     assert.deepEqual(sql.statements[2].params, [
       '3801089', 'moved:PLAT-1:2026-11-03T10:00:00.000Z', 'work-moved-on', 30, 'm1', '[{"kind":"issue","key":"PLAT-1"}]',
+      '{"changedAt":"2026-11-03T10:00:00.000Z"}',
     ]);
     assert.deepEqual(
       sql.statements.slice(5).map((s) => s.params),
@@ -140,19 +141,36 @@ describe('savePageResult', () => {
 });
 
 describe('reads', () => {
-  test('getPageResult maps rows and parses evidence links', async () => {
+  test('getPageResult maps rows, splits active and confirmed evidence, keeps who/when', async () => {
     const sql = fakeSql(({ query }) => {
       if (query.startsWith('SELECT * FROM pages')) {
         return [{ page_id: '1', space_id: '9', title: 'T', score: '30', colour: 'red', label: 'Drifted: 1 reason', blast_radius: '2', ignored: 0, scanned_at: 's', last_edited_at: 'e' }];
       }
-      return [{ evidence_id: 'moved:A-1:x', signal_name: 'work-moved-on', points: '30', message: 'm', links_json: '[{"kind":"issue","key":"AB-1"}]' }];
+      if (query.startsWith('SELECT evidence_id, confirmed_by')) {
+        return [{ evidence_id: 'incident:INC-1', confirmed_by: '712020:o', confirmed_at: '2026-11-25T19:00:00.000Z' }];
+      }
+      return [
+        { evidence_id: 'moved:AB-1:x', signal_name: 'work-moved-on', points: '30', message: 'm', links_json: '[{"kind":"issue","key":"AB-1"}]', data_json: '{"key":"AB-1"}' },
+        { evidence_id: 'incident:INC-1', signal_name: 'incident-cited', points: '25', message: 'i', links_json: '[]', data_json: null },
+      ];
     });
     const r = await createStore({ sql, migrationRunner: fakeRunner() }).getPageResult('1');
     assert.deepEqual(r, {
       pageId: '1', spaceId: '9', title: 'T', score: 30, colour: 'red', label: 'Drifted: 1 reason', blastRadius: 2,
       ignored: false, scannedAt: 's', lastEditedAt: 'e',
-      evidence: [{ id: 'moved:A-1:x', signal: 'work-moved-on', points: 30, message: 'm', links: [{ kind: 'issue', key: 'AB-1' }] }],
+      evidence: [{ id: 'moved:AB-1:x', signal: 'work-moved-on', points: 30, message: 'm', links: [{ kind: 'issue', key: 'AB-1' }], data: { key: 'AB-1' } }],
+      suppressed: [{
+        id: 'incident:INC-1', signal: 'incident-cited', points: 25, message: 'i', links: [], data: {},
+        confirmedBy: '712020:o', confirmedAt: '2026-11-25T19:00:00.000Z',
+      }],
     });
+  });
+
+  test('updatePageScore updates only the badge fields, with bound parameters', async () => {
+    const sql = fakeSql();
+    await createStore({ sql, migrationRunner: fakeRunner() }).updatePageScore('1', { score: 0, colour: 'green', label: 'No drift found' });
+    assert.equal(sql.statements[0].query, 'UPDATE pages SET score = ?, colour = ?, label = ? WHERE page_id = ?');
+    assert.deepEqual(sql.statements[0].params, [0, 'green', 'No drift found', '1']);
   });
 
   test('getPageResult returns null for an unscanned page', async () => {
@@ -183,5 +201,12 @@ describe('confirmations', () => {
     assert.equal(sql.statements.length, 1);
     assert.deepEqual(sql.statements[0].params, ['1', 'incident:INC-1', '712020:o', '2026-11-25T00:00:00.000Z']);
     assert.deepEqual(await store.getConfirmations('1'), ['incident:INC-1']);
+  });
+
+  test('removeConfirmation deletes exactly one page/evidence pair', async () => {
+    const sql = fakeSql();
+    await createStore({ sql, migrationRunner: fakeRunner() }).removeConfirmation('1', 'incident:INC-1');
+    assert.equal(sql.statements[0].query, 'DELETE FROM confirmations WHERE page_id = ? AND evidence_id = ?');
+    assert.deepEqual(sql.statements[0].params, ['1', 'incident:INC-1']);
   });
 });

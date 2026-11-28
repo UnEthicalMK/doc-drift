@@ -2,6 +2,7 @@
 // references and decide whether the page is likely out of date.
 export {
   scorePage,
+  finaliseEvidence,
   collectEvidence,
   colourFor,
   badgeLabel,

@@ -61,6 +61,7 @@ describe('Work moved on', () => {
       points: 30,
       message: 'PLAT-12 moved to Done on 3 Nov 2026. This page was last edited 21 Oct 2026.',
       links: [{ kind: 'issue', key: 'PLAT-12' }],
+      data: { key: 'PLAT-12', status: 'Done', changedAt: '2026-11-03T10:00:00.000Z', lastEditedAt: '2026-10-21T09:00:00.000Z' },
     });
   });
 
