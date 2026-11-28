@@ -35,10 +35,28 @@ const confluenceFake = ({ canEdit = true } = {}) => ({
     this.permissionChecks++;
     return canEdit;
   },
+  async getUserStatuses(ids) {
+    return new Map(ids.map((id) => [id, 'active']));
+  },
+  async pageTitleExists() {
+    return true;
+  },
 });
 const jiraFake = (issue) => ({
   async fetchIssuesByKeys() {
     return { issues: [issue], fallbackChunks: 0 };
+  },
+  async visibleProjectKeys(keys) {
+    return new Set(keys);
+  },
+  async incidentIssueTypeIds() {
+    return ['10006'];
+  },
+  async getRemoteLinks() {
+    return [];
+  },
+  async incidentsForPages() {
+    return [];
   },
 });
 

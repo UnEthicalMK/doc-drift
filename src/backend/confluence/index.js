@@ -68,6 +68,36 @@ export function createConfluenceClient({ request }) {
       }
     },
 
+    /**
+     * accountStatus per account id, via POST /wiki/api/v2/users-bulk (as the app,
+     * scope read:user:confluence). Only the status is returned; names and emails
+     * in the response are dropped here and never stored.
+     * @returns {Promise<Map<string, string>>}
+     */
+    async getUserStatuses(accountIds) {
+      const ids = [...new Set((accountIds ?? []).map(String).filter(Boolean))];
+      const out = new Map();
+      for (let i = 0; i < ids.length; i += 50) {
+        const res = await request({ product: 'confluence', method: 'POST', path: '/wiki/api/v2/users-bulk', body: { accountIds: ids.slice(i, i + 50) } });
+        if (!res.ok) throw httpError(res, 'Confluence users-bulk');
+        for (const u of (await readJson(res))?.results ?? []) if (u?.accountId) out.set(String(u.accountId), String(u.accountStatus ?? 'unknown'));
+      }
+      return out;
+    },
+
+    /**
+     * Does a page with this title exist in this space (for the reader)?
+     * true / false, or null when the space itself can't be read.
+     */
+    async pageTitleExists(spaceId, title, { as = 'app' } = {}) {
+      if (!spaceId || !title) return null;
+      const path = `/wiki/api/v2/pages?space-id=${enc(spaceId)}&title=${enc(title)}&status=current&limit=1`;
+      const res = await request({ product: 'confluence', as, path });
+      if (res.status === 403 || res.status === 404) return null;
+      if (!res.ok) throw httpError(res, 'Confluence page title lookup');
+      return ((await readJson(res))?.results ?? []).length > 0;
+    },
+
     /** One page of spaces, as the app. */
     async listSpacesPage(cursor) {
       const path = `/wiki/api/v2/spaces?status=current&limit=${PAGE_LIMIT}` + (cursor ? `&cursor=${enc(cursor)}` : '');

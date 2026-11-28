@@ -101,6 +101,71 @@ export function createJiraClient({ request }) {
       return out;
     },
 
+    /** Ids of incident issue types ("[System] Incident", "Security Incident", …; not post-incident reviews or requests). */
+    async incidentIssueTypeIds() {
+      const res = await request({ product: 'jira', path: '/rest/api/3/issuetype' });
+      if (!res.ok) throw httpError(res, 'Jira issuetype');
+      const types = (await readJson(res)) ?? [];
+      // "[System] Incident", "Incident", "Security Incident" — not "Submit a request or incident"
+      // or "[System] Post-incident review".
+      const isIncident = (name) => /^(\[system\]\s*)?([a-z]+\s+)?incident$/i.test(name) && !/request|review/i.test(name);
+      return types.filter((t) => isIncident(String(t?.name ?? '').trim())).map((t) => String(t.id)).filter((id) => /^\d+$/.test(id));
+    },
+
+    /**
+     * Which of these project keys the app can see (GET /rest/api/3/project/search?keys=…
+     * returns only visible projects; unknown keys are dropped — verified on the dev site).
+     * @returns {Promise<Set<string>>}
+     */
+    async visibleProjectKeys(projectKeys) {
+      const keys = [...new Set((projectKeys ?? []).map((k) => String(k).toUpperCase()).filter((k) => PROJECT_KEY_RE.test(k)))];
+      const visible = new Set();
+      for (let i = 0; i < keys.length; i += 50) {
+        const chunk = keys.slice(i, i + 50);
+        const res = await request({ product: 'jira', path: `/rest/api/3/project/search?maxResults=50&${chunk.map((k) => `keys=${enc(k)}`).join('&')}` });
+        if (!res.ok) throw httpError(res, 'Jira project search');
+        for (const p of (await readJson(res))?.values ?? []) visible.add(String(p.key).toUpperCase());
+      }
+      return visible;
+    },
+
+    /**
+     * Incidents that cite any of these pages, created at/after `createdAfter`:
+     *  a) remote-linked to a page: issuesWithRemoteLinksByGlobalId (needs Confluence's appId);
+     *  b) mentioning the page id in text (verified against the description).
+     * Bounded by incident issue types (and the date for text search); at most `maxIssues`.
+     * @returns {Promise<{key: string, fields: {created: string}, remoteLinks: object[], descriptionPageIds: string[]}[]>}
+     */
+    async incidentsForPages({ pageIds, appId, typeIds, createdAfter, maxIssues = 50 }) {
+      const ids = [...new Set((pageIds ?? []).map(String))].filter((id) => /^\d+$/.test(id)).slice(0, 100);
+      const types = (typeIds ?? []).map(String).filter((t) => /^\d+$/.test(t));
+      if (!ids.length || !types.length) return [];
+      const typeClause = `issuetype in (${types.join(', ')})`;
+      const since = createdAfter ? ` AND created >= "${jqlDate(createdAfter)}"` : '';
+      const found = new Map();
+
+      if (appId && /^[0-9a-f-]{8,64}$/i.test(appId)) {
+        const globals = ids.map((id) => `"appId=${appId}&pageId=${id}"`).join(', ');
+        const hits = await searchAll(`issue in issuesWithRemoteLinksByGlobalId(${globals}) AND ${typeClause}${since} ORDER BY created DESC`, ['created'], { maxIssues });
+        for (const i of hits) found.set(i.key, { key: i.key, fields: { created: i.fields?.created ?? null }, remoteLinks: [], descriptionPageIds: [] });
+        for (const inc of [...found.values()].slice(0, maxIssues)) inc.remoteLinks = await this.getRemoteLinks(inc.key);
+      }
+
+      if (since) {
+        const text = ids.map((id) => `text ~ "\\"${id}\\""`).join(' OR ');
+        const hits = await searchAll(`${typeClause}${since} AND (${text}) ORDER BY created DESC`, ['created', 'description'], { maxIssues });
+        for (const i of hits) {
+          const desc = JSON.stringify(i.fields?.description ?? '');
+          const mentioned = ids.filter((id) => new RegExp(`(pageId=|/pages/)${id}(?!\\d)`).test(desc));
+          if (!mentioned.length) continue;
+          const inc = found.get(i.key) ?? { key: i.key, fields: { created: i.fields?.created ?? null }, remoteLinks: [], descriptionPageIds: [] };
+          inc.descriptionPageIds = [...new Set([...inc.descriptionPageIds, ...mentioned])];
+          found.set(i.key, inc);
+        }
+      }
+      return [...found.values()].slice(0, maxIssues);
+    },
+
     /** Remote links of one issue (empty on 403/404). */
     async getRemoteLinks(issueKey) {
       const res = await request({ product: 'jira', path: `/rest/api/3/issue/${enc(issueKey)}/remotelink` });

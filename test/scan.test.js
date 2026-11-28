@@ -33,6 +33,12 @@ const confluenceFake = (responses) => {
       calls.push(as);
       return responses[as];
     },
+    async getUserStatuses(ids) {
+      return new Map(ids.map((id) => [id, responses.ownerStatus ?? 'active']));
+    },
+    async pageTitleExists() {
+      return responses.titleExists ?? true;
+    },
   };
 };
 
@@ -43,7 +49,16 @@ const jiraFake = (issues, extra = {}) => ({
     if (extra.throwStatus) throw Object.assign(new Error('boom'), { status: extra.throwStatus });
     return { issues, fallbackChunks: extra.fallbackChunks ?? 0 };
   },
-  async fetchIncidents(opts) {
+  async visibleProjectKeys(keys) {
+    return new Set(extra.visibleProjects ?? keys);
+  },
+  async incidentIssueTypeIds() {
+    return ['10006'];
+  },
+  async getRemoteLinks() {
+    return [];
+  },
+  async incidentsForPages(opts) {
     this.incidentOpts = opts;
     return extra.incidents ?? [];
   },
@@ -117,9 +132,11 @@ describe('scanPage', () => {
       confluence: confluenceFake({ app: { inaccessible: false, page: PAGE } }),
       jira,
       store: memoryStore(),
-      incidentProjectKeys: ['OPS'],
     });
-    assert.deepEqual(jira.incidentOpts, { projectKeys: ['OPS'], createdAfter: '2026-11-23T09:12:40.000Z' });
+    // bounded: incident issue types only, created at/after the page's last edit
+    assert.deepEqual(jira.incidentOpts.typeIds, ['10006']);
+    assert.equal(jira.incidentOpts.createdAfter, '2026-11-23T09:12:40.000Z');
+    assert.deepEqual(jira.incidentOpts.pageIds, ['3801089']);
     assert.equal(r.result.score, 55);
   });
 
