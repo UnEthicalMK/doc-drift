@@ -134,7 +134,7 @@ export function createConfluenceClient({ request }) {
       const body = { spaceId: String(spaceId), status: 'current', title, body: { representation: 'storage', value: storage } };
       if (parentId) body.parentId = String(parentId);
       const res = await request({ product: 'confluence', as: 'user', method: 'POST', path: '/wiki/api/v2/pages', body });
-      if (!res.ok) throw httpError(res, `Confluence create page "${title}"`);
+      if (!res.ok) throw httpError(res, 'Confluence create page');
       const p = await readJson(res);
       const url = p?._links?.base && p?._links?.webui ? `${p._links.base}${p._links.webui}` : null;
       return { id: String(p.id), title: p.title, url };
