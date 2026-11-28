@@ -8,6 +8,7 @@
 // - the user must be allowed to EDIT the page (checked as the user);
 // - the evidence id must exist in the stored evidence for that page.
 import { finaliseEvidence } from './signals/score.js';
+import { pageIdFromGlobalId } from './scan/snapshot.js';
 
 export class ActionError extends Error {
   constructor(code, message) {
@@ -81,4 +82,45 @@ export async function getStatus({ context }, { confluence, store }) {
   if (!pageId) return { status: 'not-scanned' };
   const [stored, canEdit] = await Promise.all([store.getPageResult(pageId), confluence.canEditPage(pageId).catch(() => false)]);
   return stored ? { status: 'scanned', ...stored, canEdit } : { status: 'not-scanned', pageId, canEdit };
+}
+
+const ISSUE_KEY_RE = /^[A-Z][A-Z0-9_]+-\d+$/;
+const MAX_ISSUE_PAGES = 50;
+
+/**
+ * Jira issue panel: the Confluence pages that mention or are linked from this issue,
+ * with their stored drift. Only pages the viewer can read (checked as the viewer) are
+ * returned, and nothing reveals how many others exist. The issue key comes from the
+ * Jira context, never from the payload.
+ */
+export async function getIssueDrift({ context }, { confluence, jira, store }) {
+  const key = String(context?.extension?.issue?.key ?? '').toUpperCase();
+  if (!ISSUE_KEY_RE.test(key)) return { status: 'no-issue', pages: [] };
+  const ids = new Set((await store.pagesLinkingIssue(key)).map(String));
+  if (jira) {
+    try {
+      for (const l of await jira.getRemoteLinks(key)) {
+        if (l?.application?.type !== 'com.atlassian.confluence') continue;
+        const id = pageIdFromGlobalId(l.globalId);
+        if (id) ids.add(id);
+      }
+    } catch {
+      // remote links are a bonus; stored mentions still work
+    }
+  }
+  const candidates = [...ids].slice(0, MAX_ISSUE_PAGES);
+  if (!candidates.length) return { status: 'ok', issueKey: key, pages: [] };
+  const readable = await confluence.readablePageIds(candidates);
+  const pages = [];
+  for (const id of candidates) {
+    if (!readable.has(id)) continue;
+    const r = await store.getPageResult(id);
+    pages.push(
+      r
+        ? { pageId: id, title: r.title ?? null, label: r.label, colour: r.colour, score: r.score }
+        : { pageId: id, title: null, label: 'Not scanned yet', colour: null, score: null }
+    );
+  }
+  pages.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+  return { status: 'ok', issueKey: key, pages };
 }

@@ -74,6 +74,7 @@ export async function scanPage(pageId, ctx) {
 
   const g = await gatherSignals([page], { ...ctx, jira: ctx.jira ?? null }, { as });
   warnings.push(...g.notes);
+  console.log(`doc-drift page scan: page=${page.id} as=${as} incidents=${g.incidents?.length ?? 0} jiraQueries=${g.jiraQueries ?? 0} notes=[${g.notes.join(', ')}]`);
   if (g.notes.some((n) => n.startsWith('jira-error'))) g.jiraIssues = null;
   if (!ctx.jira) g.jiraIssues = issueKeys.length ? null : [];
   const data = signalsForPage(page, g);

@@ -108,8 +108,8 @@ export function memoryStore({ now = () => new Date('2026-11-25T19:00:00.000Z') }
       for (const [k, v] of Object.entries(counts ?? {})) if (k in r && typeof r[k] === 'number') r[k] += Number(v) || 0;
       r.endedAt = now().toISOString();
     },
-    async latestRun({ spaceId = null } = {}) {
-      const all = [...this.runs.values()].filter((r) => !spaceId || r.spaceId === String(spaceId));
+    async latestRun({ spaceId = null, kind = null } = {}) {
+      const all = [...this.runs.values()].filter((r) => (!spaceId || r.spaceId === String(spaceId)) && (!kind || r.kind === kind));
       return all.at(-1) ?? null;
     },
     async getState(key) {

@@ -96,6 +96,12 @@ permissions:
     - read:graph:page:confluence
     - read:graph:user:atlassian
     - read:graph:team:atlassian
+    - read:confluence-user
+    - write:space:confluence
+    - write:page:confluence
+    - delete:page:confluence
+    - delete:space:confluence
+    - write:jira-work
     - storage:app
 app:
   runtime:

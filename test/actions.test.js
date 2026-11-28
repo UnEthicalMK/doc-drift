@@ -1,6 +1,6 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { markStillAccurate, undoStillAccurate, getStatus } from '../src/backend/actions.js';
+import { markStillAccurate, undoStillAccurate, getStatus, getIssueDrift } from '../src/backend/actions.js';
 import { scanPage } from '../src/backend/scan/index.js';
 import { memoryStore } from './helpers.js';
 
@@ -186,5 +186,47 @@ describe('getStatus', () => {
       throw new Error('network');
     };
     assert.equal((await getStatus({ context: ctx() }, deps)).canEdit, false);
+  });
+});
+
+describe('getIssueDrift (Jira issue panel)', () => {
+  const linkFor = (id) => ({ application: { type: 'com.atlassian.confluence' }, globalId: `appId=a11ce001-0000&pageId=${id}` });
+  const depsFor = async ({ readable = ['1', '2', '3'], remote = [] } = {}) => {
+    const store = memoryStore();
+    await store.savePageResult({ id: '1', title: 'Runbook', spaceId: 's' }, { score: 30, colour: 'red', label: 'Drifted: 1 reason', evidence: [], suppressed: [] }, { issueKeys: ['DDD-1'], pages: [] });
+    await store.savePageResult({ id: '2', title: 'Secret', spaceId: 's' }, { score: 25, colour: 'amber', label: 'Check: 1 reason', evidence: [], suppressed: [] }, { issueKeys: ['DDD-1'], pages: [] });
+    return {
+      store,
+      jira: { async getRemoteLinks() { return remote; } },
+      confluence: { async readablePageIds(ids) { return new Set(ids.filter((id) => readable.includes(id))); } },
+    };
+  };
+  const ctxFor = (key) => ({ context: { extension: { issue: { key } } } });
+
+  test('lists mentioning pages the viewer can read, worst first, with remote-linked pages too', async () => {
+    const deps = await depsFor({ remote: [linkFor(3)] });
+    const r = await getIssueDrift(ctxFor('ddd-1'), deps);
+    assert.equal(r.issueKey, 'DDD-1');
+    assert.deepEqual(r.pages.map((p) => [p.pageId, p.score]), [['1', 30], ['2', 25], ['3', null]]);
+    assert.equal(r.pages[2].label, 'Not scanned yet');
+  });
+
+  test('hides pages the viewer cannot read and does not reveal they exist', async () => {
+    const deps = await depsFor({ readable: ['1'] });
+    const r = await getIssueDrift(ctxFor('DDD-1'), deps);
+    assert.deepEqual(r.pages.map((p) => p.pageId), ['1']);
+    assert.deepEqual(Object.keys(r).sort(), ['issueKey', 'pages', 'status']);
+  });
+
+  test('no issue in context or a bad key -> nothing', async () => {
+    const deps = await depsFor();
+    assert.equal((await getIssueDrift({ context: {} }, deps)).status, 'no-issue');
+    assert.equal((await getIssueDrift(ctxFor('x"); DROP'), deps)).status, 'no-issue');
+  });
+
+  test('a failing remote-link lookup still shows stored mentions', async () => {
+    const deps = await depsFor();
+    deps.jira.getRemoteLinks = async () => { throw new Error('403'); };
+    assert.equal((await getIssueDrift(ctxFor('DDD-1'), deps)).pages.length, 2);
   });
 });

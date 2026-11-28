@@ -42,12 +42,25 @@ test/                   node --test unit tests
 | Scope | Why |
 |---|---|
 | `read:confluence-content.summary` | Page metadata for the byline and dashboard; required by Confluence page events |
-| `read:page:confluence` | Read page bodies (storage format) to find linked issues and pages |
-| `read:jira-work` | Read referenced issues, their status changes and remote links |
+| `read:page:confluence` | Read page bodies (storage format) to find linked issues and pages; check which pages a viewer can read |
+| `read:space:confluence` | List spaces and their pages for the nightly run and "Scan this space now"; space-admin check |
+| `read:user:confluence` | "Owner gone": account status of page owners (`users-bulk`; only the status is kept, never names or emails) |
+| `read:confluence-user` | "Load demo data": check that the clicking user is a Confluence site admin |
+| `read:jira-work` | Read referenced issues, their status changes, incidents and remote links; visible projects |
 | `read:graph:page:confluence` | Teamwork Graph: page owners, contributors and linked pages |
 | `read:graph:user:atlassian` | Teamwork Graph: user nodes (owners, contributors) |
 | `read:graph:team:atlassian` | Teamwork Graph: the user's teams |
 | `storage:app` | Forge storage for app settings |
+| `write:space:confluence` | "Load demo data": create the "Doc Drift demo" space (as the admin) |
+| `write:page:confluence` | "Load demo data": create the demo pages (as the admin) |
+| `delete:page:confluence` | "Remove demo data": delete only the demo pages Doc Drift created |
+| `delete:space:confluence` | "Remove demo data": delete only the demo space Doc Drift created |
+| `write:jira-work` | "Load/Remove demo data": create, transition, link and delete only the demo issues Doc Drift created |
+
+The write and delete scopes are used only by the demo loader, only when a site admin clicks it, and only on things it recorded creating.
+Note: Atlassian gives Forge apps that hold a write scope the default Admin role in Confluence spaces created after install
+(https://support.atlassian.com/organization-administration/docs/manage-app-access-in-confluence-spaces/), so the demo space is
+readable by background scans.
 
 ## Development setup
 

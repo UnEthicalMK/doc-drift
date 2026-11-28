@@ -8,21 +8,27 @@ import { buildKeyJql, normaliseKeys } from '../scan/snapshot.js';
 export const ISSUE_FIELDS = ['status', 'statuscategorychangedate'];
 const KEYS_PER_QUERY = 50;
 const BULKFETCH_MAX = 100;
+const GLOBALS_PER_QUERY = 100;
 const PROJECT_KEY_RE = /^[A-Z][A-Z0-9_]+$/;
 
-/** JQL date literal "yyyy/MM/dd HH:mm" (UTC) from an ISO timestamp. */
-export function jqlDate(iso) {
+/**
+ * Timezone-free JQL lower bound for a timestamp: a relative "-Nm" (minutes before now).
+ * Absolute JQL dates ("yyyy/MM/dd HH:mm") are read in the caller's Jira timezone, so a
+ * UTC literal on a site in UTC-5 lands five hours late and silently drops results.
+ * Rounded up by a minute, so it can include up to ~2 minutes more than asked; callers
+ * compare exact timestamps afterwards (the scorer does, per page).
+ */
+export function jqlDate(iso, nowMs = Date.now()) {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) throw new Error('jqlDate needs a valid timestamp');
-  const d = new Date(ms);
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getUTCFullYear()}/${p(d.getUTCMonth() + 1)}/${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+  const minutes = Math.max(1, Math.ceil((nowMs - ms) / 60000) + 1);
+  return `-${minutes}m`;
 }
 
 /**
- * @param {{request: import('../http.js').Requester}} deps
+ * @param {{request: import('../http.js').Requester, now?: () => number}} deps
  */
-export function createJiraClient({ request }) {
+export function createJiraClient({ request, now = () => Date.now() }) {
   const searchAll = async (jql, fields, { maxIssues = 1000 } = {}) => {
     const issues = [];
     let nextPageToken;
@@ -88,10 +94,10 @@ export function createJiraClient({ request }) {
      * @returns {Promise<string[]>}
      */
     async keysWithStatusChangeSince(keys, sinceIso) {
-      const since = jqlDate(sinceIso);
+      const since = jqlDate(sinceIso, now());
       const out = [];
       for (const q of buildKeyJql(keys, { chunkSize: KEYS_PER_QUERY })) {
-        const jql = q.replace(' ORDER BY key', ` AND statusCategoryChangedDate >= "${since}" ORDER BY key`);
+        const jql = q.replace(' ORDER BY key', ` AND statusCategoryChangedDate >= ${since} ORDER BY key`);
         try {
           out.push(...(await searchAll(jql, ['statuscategorychangedate'])).map((i) => i.key));
         } catch (e) {
@@ -131,25 +137,28 @@ export function createJiraClient({ request }) {
 
     /**
      * Incidents that cite any of these pages, created at/after `createdAfter`:
-     *  a) remote-linked to a page: issuesWithRemoteLinksByGlobalId (needs Confluence's appId);
+     *  a) remote-linked to a page: issuesWithRemoteLinksByGlobalId (needs Confluence's app-link ids;
+     *     a site can have more than one, so every known id is tried);
      *  b) mentioning the page id in text (verified against the description).
      * Bounded by incident issue types (and the date for text search); at most `maxIssues`.
      * @returns {Promise<{key: string, fields: {created: string}, remoteLinks: object[], descriptionPageIds: string[]}[]>}
      */
-    async incidentsForPages({ pageIds, appId, typeIds, createdAfter, maxIssues = 50 }) {
+    async incidentsForPages({ pageIds, appIds, appId, typeIds, createdAfter, maxIssues = 50 }) {
       const ids = [...new Set((pageIds ?? []).map(String))].filter((id) => /^\d+$/.test(id)).slice(0, 100);
       const types = (typeIds ?? []).map(String).filter((t) => /^\d+$/.test(t));
       if (!ids.length || !types.length) return [];
       const typeClause = `issuetype in (${types.join(', ')})`;
-      const since = createdAfter ? ` AND created >= "${jqlDate(createdAfter)}"` : '';
+      const since = createdAfter ? ` AND created >= ${jqlDate(createdAfter, now())}` : '';
       const found = new Map();
 
-      if (appId && /^[0-9a-f-]{8,64}$/i.test(appId)) {
-        const globals = ids.map((id) => `"appId=${appId}&pageId=${id}"`).join(', ');
-        const hits = await searchAll(`issue in issuesWithRemoteLinksByGlobalId(${globals}) AND ${typeClause}${since} ORDER BY created DESC`, ['created'], { maxIssues });
-        for (const i of hits) found.set(i.key, { key: i.key, fields: { created: i.fields?.created ?? null }, remoteLinks: [], descriptionPageIds: [] });
-        for (const inc of [...found.values()].slice(0, maxIssues)) inc.remoteLinks = await this.getRemoteLinks(inc.key);
+      const apps = [...new Set([...(appIds ?? []), ...(appId ? [appId] : [])])].filter((a) => /^[0-9a-f-]{8,64}$/i.test(String(a)));
+      const globals = apps.flatMap((a) => ids.map((id) => `"appId=${a}&pageId=${id}"`));
+      for (let i = 0; i < globals.length && found.size < maxIssues; i += GLOBALS_PER_QUERY) {
+        const chunk = globals.slice(i, i + GLOBALS_PER_QUERY).join(', ');
+        const hits = await searchAll(`issue in issuesWithRemoteLinksByGlobalId(${chunk}) AND ${typeClause}${since} ORDER BY created DESC`, ['created'], { maxIssues });
+        for (const h of hits) found.set(h.key, { key: h.key, fields: { created: h.fields?.created ?? null }, remoteLinks: [], descriptionPageIds: [] });
       }
+      for (const inc of [...found.values()].slice(0, maxIssues)) inc.remoteLinks = await this.getRemoteLinks(inc.key);
 
       if (since) {
         const text = ids.map((id) => `text ~ "\\"${id}\\""`).join(' OR ');
@@ -164,6 +173,73 @@ export function createJiraClient({ request }) {
         }
       }
       return [...found.values()].slice(0, maxIssues);
+    },
+
+    // ---- settings + demo data ----
+
+    /** Is Jira connected to this installation? (GET /rest/api/3/serverInfo as the app) */
+    async isConnected() {
+      try {
+        const res = await request({ product: 'jira', path: '/rest/api/3/serverInfo' });
+        return res.ok;
+      } catch {
+        return false;
+      }
+    },
+
+    /** Projects the user can see (for the demo project picker). */
+    async listProjects() {
+      const res = await request({ product: 'jira', as: 'user', path: '/rest/api/3/project/search?maxResults=50&orderBy=key' });
+      if (!res.ok) throw httpError(res, 'Jira project list');
+      return ((await readJson(res))?.values ?? []).map((p) => ({ key: p.key, name: p.name, type: p.projectTypeKey }));
+    },
+
+    /** Issue types the user can create in a project: [{id, name}]. */
+    async projectIssueTypes(projectKey) {
+      const res = await request({ product: 'jira', as: 'user', path: `/rest/api/3/issue/createmeta/${enc(projectKey)}/issuetypes` });
+      if (!res.ok) throw httpError(res, `Jira createmeta ${projectKey}`);
+      const body = (await readJson(res)) ?? {};
+      return (body.issueTypes ?? body.values ?? []).filter((t) => !t.subtask).map((t) => ({ id: String(t.id), name: t.name }));
+    },
+
+    /** POST /rest/api/3/issue as the user (write:jira-work). */
+    async createIssue({ projectKey, issueTypeId, summary, text }) {
+      const fields = { project: { key: projectKey }, issuetype: { id: String(issueTypeId) }, summary };
+      if (text) fields.description = { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] };
+      const res = await request({ product: 'jira', as: 'user', method: 'POST', path: '/rest/api/3/issue', body: { fields } });
+      if (!res.ok) throw httpError(res, `Jira create issue in ${projectKey}`);
+      const j = await readJson(res);
+      return { id: String(j.id), key: j.key };
+    },
+
+    /** Moves an issue to the first transition whose target status category is Done. */
+    async transitionToDone(issueKey) {
+      const res = await request({ product: 'jira', as: 'user', path: `/rest/api/3/issue/${enc(issueKey)}/transitions` });
+      if (!res.ok) throw httpError(res, `Jira transitions ${issueKey}`);
+      const t = ((await readJson(res))?.transitions ?? []).find((x) => x?.to?.statusCategory?.key === 'done');
+      if (!t) throw new Error(`No transition to Done for ${issueKey}`);
+      const r2 = await request({ product: 'jira', as: 'user', method: 'POST', path: `/rest/api/3/issue/${enc(issueKey)}/transitions`, body: { transition: { id: String(t.id) } } });
+      if (!r2.ok) throw httpError(r2, `Jira transition ${issueKey}`);
+      return true;
+    },
+
+    /** POST /rest/api/3/issue/{key}/remotelink as the user (write:jira-work). */
+    async createRemoteLink(issueKey, { globalId, url, title, relationship = 'mentioned in' }) {
+      const body = { relationship, object: { url, title } };
+      if (globalId) {
+        body.globalId = globalId;
+        body.application = { type: 'com.atlassian.confluence', name: 'Confluence' };
+      }
+      const res = await request({ product: 'jira', as: 'user', method: 'POST', path: `/rest/api/3/issue/${enc(issueKey)}/remotelink`, body });
+      if (!res.ok) throw httpError(res, `Jira remote link ${issueKey}`);
+      return true;
+    },
+
+    /** DELETE /rest/api/3/issue/{key} as the user (write:jira-work). 404 counts as done. */
+    async deleteIssue(issueKey) {
+      const res = await request({ product: 'jira', as: 'user', method: 'DELETE', path: `/rest/api/3/issue/${enc(issueKey)}` });
+      if (!res.ok && res.status !== 404) throw httpError(res, `Jira delete issue ${issueKey}`);
+      return true;
     },
 
     /** Remote links of one issue (empty on 403/404). */

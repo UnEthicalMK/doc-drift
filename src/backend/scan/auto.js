@@ -20,6 +20,14 @@ export const EVENTS_PER_PUSH = 50;
 export const MAX_DELAY_SECONDS = 900;
 export const DEFAULT_RETRY_SECONDS = 60;
 export const NIGHTLY_NEW_PAGE_CAP = 500;
+// At most this many scan batches run at once. Without it the nightly run's
+// ~19 batches ran together and Forge SQL refused writes with "Limits for the
+// current installation have been exceeded" (seen on the dev site, 26 Nov).
+export const SCAN_CONCURRENCY = { key: 'doc-drift-scan', limit: 2 };
+export const INSTALL_LIMIT_RETRY_SECONDS = 30;
+
+/** Forge SQL per-installation limits (e.g. DML statements per second) hit. */
+export const isInstallLimit = (e) => /limits for the current installation have been exceeded/i.test(String(e?.message ?? ''));
 const IGNORE_LABEL = 'drift-ignore';
 
 /** Normalises queue items to {id, spaceId?, spaceKey?} and drops duplicates. */
@@ -49,7 +57,7 @@ export async function enqueuePages(items, { queue, reason = 'manual', runId = nu
   for (let i = 0; i < pages.length; i += PAGES_PER_EVENT) {
     const body = { pages: pages.slice(i, i + PAGES_PER_EVENT), reason };
     if (runId) body.runId = runId;
-    const ev = { body };
+    const ev = { body, concurrency: { ...SCAN_CONCURRENCY } };
     if (delayInSeconds > 0) ev.delayInSeconds = Math.min(MAX_DELAY_SECONDS, Math.ceil(delayInSeconds));
     events.push(ev);
   }
@@ -139,6 +147,12 @@ export async function scanBatch(items, deps, { deadline = Infinity, nowMs = () =
       await scoreAndStorePage(page, signalsForPage(page, g), deps);
       out.scanned++;
     } catch (e) {
+      if (isInstallLimit(e)) {
+        // Back off and retry this page and the rest later instead of failing them.
+        out.requeue.push(...fetched.slice(i).map((f) => f.item));
+        out.retryAfter = Math.max(out.retryAfter ?? 0, INSTALL_LIMIT_RETRY_SECONDS);
+        break;
+      }
       out.failed++;
       console.log(`doc-drift scan: storing page ${item.id} failed: ${e.message}`);
     }
