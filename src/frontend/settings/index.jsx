@@ -145,6 +145,11 @@ const App = () => {
         </Stack>
       ) : !data?.jiraConnected ? (
         <Text>Connect Jira first; the demo needs Jira issues.</Text>
+      ) : !options.length && !data?.demo ? (
+        <Text>
+          Your Jira site has no projects you can see yet. Create one in Jira (any type; a Jira Service Management project as well lets the
+          demo show "Incident cited it"), then reload this page.
+        </Text>
       ) : (
         <Stack space="space.100">
           <Text>
