@@ -20,6 +20,8 @@ Notes from our own test install (production 2.0.0 on a fresh Developer site, 28 
   The badge becomes green ("No drift found"), amber ("Check: N reasons") or red ("Drifted: N reasons"), with the evidence for each reason.
 - **Space dashboard:** in a space's sidebar, **Space apps → Doc Drift**. Shows every scanned page with status, score and how many
   pages link to it. **Scan this space now** scans the whole space in the background (a few seconds for a small space).
+- **Jira issue:** open an issue mentioned on a page (or an incident linking a page), click the **Doc Drift** app icon under
+  the issue title. The panel lists the Confluence pages tied to that issue that you can read, with their badges and scores.
 - **Settings:** Confluence **Settings (gear) → Apps → Doc Drift settings**. Shows whether Jira is connected, spaces Doc Drift
   can't read in the background (with fix steps), the last scans and the scoring table.
 
@@ -27,12 +29,25 @@ A nightly run scans changed pages automatically; edits and Jira status changes r
 
 ## 3. See every signal in one minute: "Load demo data"
 
+### Jira projects it needs
+
+- **One Jira project you can create issues in** (any type). On our empty test site we created a team-managed Kanban
+  software project, "Doc Drift Demo" (key DDD).
+- **Optional, for "Incident cited it": a Jira Service Management project with an "Incident" type.** We created
+  "Doc Drift Incidents" (key DDI) from the **IT service management** template. Its issue types include Incident.
+
+You can create these before or after installing Doc Drift; it picks them up within 10 minutes (or straight away when
+you load the demo).
+
+### Load it
+
 On the settings page, under **Demo data** (site admins only):
 
-1. **Jira project for demo issues:** pick any project you can create issues in.
-2. **Jira Service Management project for the demo incident (optional):** pick a JSM project to see "Incident cited it".
-   Without one, the incident is created in the first project and the page notes that.
-3. Click **Load demo data**. In our tests this took about 15 seconds.
+1. **Jira project for demo issues:** pick your software project (e.g. DDD).
+2. **Jira Service Management project for the demo incident (optional):** pick your JSM project (e.g. DDI).
+   Without one, the incident is created in the first project and the settings page shows a note.
+3. Click **Load demo data**. On our test sites it finished in about 15 seconds, and the four badges were in place
+   within 15 seconds of the click.
 
 It creates a **"Doc Drift demo"** space (key DOCDRIFT) with four pages, and three issues:
 
@@ -42,6 +57,8 @@ It creates a **"Doc Drift demo"** space (key DOCDRIFT) with four pages, and thre
 | On-call escalation guide | amber, 25 | an incident linked the page after its last edit |
 | Checkout integration notes | amber, 20 | links to an issue that was deleted and to a page that doesn't exist |
 | Team onboarding checklist | green | nothing has changed |
+
+Open DDD-1 (or the incident) in Jira and click the Doc Drift app icon to see the same drift from the Jira side.
 
 The badges appear within about a minute (background scan). Doc Drift gets the Admin role in the new space automatically
 (Atlassian gives apps with write permissions that role in spaces created after install), so no space setup is needed.
@@ -65,5 +82,7 @@ a space admin:
 
 ## What Doc Drift stores
 
-Scores, evidence (issue keys, page ids, dates) and who clicked "Still accurate" (account id only). It never stores names,
-emails or page text.
+For scanned pages: page id, space id, page title, owner account id, last-edit time, score and badge; the evidence
+(issue keys, statuses, dates, linked page ids or titles); which pages link to which issues and pages; and who clicked
+"Still accurate" (account id and time). Never page bodies, names or emails. Nothing leaves Atlassian: Doc Drift runs on
+Atlassian's Forge platform and makes no calls outside it.
