@@ -171,11 +171,23 @@ export async function gatherSignals(pages, deps, { as = 'app' } = {}) {
   return { jiraIssues, visibleProjects, incidents, ownerStatus, brokenPagesById, notes, jiraQueries };
 }
 
-async function cached(store, key, load) {
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const EMPTY_CACHE_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * Cached lookup in app_state as {value, at}. A non-empty value is reused for a day;
+ * an empty one only for 10 minutes (e.g. incident types on a site with no JSM project
+ * yet must be found once the admin creates one). Old raw values count as stale.
+ */
+export async function cached(store, key, load, { now = Date.now } = {}) {
   const hit = await store.getState(key);
-  if (hit) return hit;
+  if (hit && typeof hit === 'object' && !Array.isArray(hit) && 'at' in hit) {
+    const empty = Array.isArray(hit.value) ? hit.value.length === 0 : hit.value == null;
+    const age = now() - Date.parse(hit.at);
+    if (Number.isFinite(age) && age >= 0 && age < (empty ? EMPTY_CACHE_TTL_MS : CACHE_TTL_MS)) return hit.value;
+  }
   const value = await load();
-  await store.setState(key, value);
+  await store.setState(key, { value, at: new Date(now()).toISOString() });
   return value;
 }
 
