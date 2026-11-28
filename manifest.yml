@@ -48,6 +48,11 @@ modules:
         - avi:jira:updated:issue
       filter:
         ignoreSelf: true
+    - key: doc-drift-migrations
+      function: run-migrations
+      events:
+        - avi:forge:installed:app
+        - avi:forge:upgraded:app
   consumer:
     - key: doc-drift-scan-consumer
       queue: doc-drift-scan
@@ -70,6 +75,8 @@ modules:
       handler: index.onJiraIssue
     - key: scan-consumer
       handler: index.scanConsumer
+    - key: run-migrations
+      handler: index.runMigrations
 resources:
   - key: byline
     path: src/frontend/byline/index.jsx
