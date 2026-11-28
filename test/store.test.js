@@ -56,10 +56,13 @@ const RESULT = {
 };
 
 describe('schema', () => {
-  test('five migrations in order, no AUTO_INCREMENT, no foreign keys', () => {
+  test('migrations in order, no AUTO_INCREMENT, no foreign keys', () => {
     assert.deepEqual(
       MIGRATIONS.map(([n]) => n),
-      ['v001_create_pages', 'v002_create_evidence', 'v003_create_confirmations', 'v004_create_links', 'v005_evidence_data']
+      [
+        'v001_create_pages', 'v002_create_evidence', 'v003_create_confirmations', 'v004_create_links', 'v005_evidence_data',
+        'v006_create_scan_runs', 'v007_create_unreadable_spaces', 'v008_create_app_state',
+      ]
     );
     for (const [, ddl] of MIGRATIONS) {
       assert.doesNotMatch(ddl, /AUTO_INCREMENT|FOREIGN KEY/i);
@@ -77,7 +80,7 @@ describe('schema', () => {
     const store = createStore({ sql: fakeSql(), migrationRunner: runner });
     await store.ensureSchema();
     await store.ensureSchema();
-    assert.equal(runner.enqueued.length, 5);
+    assert.equal(runner.enqueued.length, MIGRATIONS.length);
     assert.equal(runner.runs, 1);
   });
 

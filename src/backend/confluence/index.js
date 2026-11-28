@@ -2,9 +2,9 @@
 // Spike finding: asApp() can get 404 for pages in spaces the app cannot see,
 // while asUser() works. getPage reports that as { inaccessible: true } so the
 // caller can retry as the user where a user context exists.
-import { readJson, enc } from '../http.js';
+import { readJson, enc, httpError } from '../http.js';
 
-const PAGE_LIMIT = 250; // max page size for /spaces/{id}/pages
+const PAGE_LIMIT = 250; // max page size for v2 list endpoints
 
 /** Pulls the cursor out of a v2 `_links.next` relative URL. */
 export function cursorFromNext(next) {
@@ -14,11 +14,14 @@ export function cursorFromNext(next) {
   return new URLSearchParams(next.slice(q + 1)).get('cursor');
 }
 
+const hasOp = (body, operation, targetType) =>
+  (body?.operations ?? []).some((o) => o?.operation === operation && o?.targetType === targetType);
+
 /**
  * @param {{request: import('../http.js').Requester}} deps
  */
 export function createConfluenceClient({ request }) {
-  return {
+  const client = {
     /**
      * Page with storage body, version and labels.
      * @returns {Promise<{inaccessible: true, status: number} | {inaccessible: false, page: object}>}
@@ -27,44 +30,106 @@ export function createConfluenceClient({ request }) {
       const path = `/wiki/api/v2/pages/${enc(pageId)}?body-format=storage&include-labels=true&include-version=true`;
       const res = await request({ product: 'confluence', as, path });
       if (res.status === 403 || res.status === 404) return { inaccessible: true, status: res.status };
-      if (!res.ok) throw new Error(`Confluence getPage ${pageId} failed: HTTP ${res.status}`);
+      if (!res.ok) throw httpError(res, `Confluence getPage ${pageId}`);
       return { inaccessible: false, page: await readJson(res) };
     },
 
     /**
-     * True when the CALLING USER may edit the page. Uses
-     * GET /wiki/api/v2/pages/{id}/operations as the user (scope
-     * read:page:confluence); editing is { operation: 'update', targetType: 'page' }.
-     * Docs: https://developer.atlassian.com/cloud/confluence/rest/v2/api-group-operation/
-     * Any error or a 403/404 counts as "not allowed".
+     * Current versions of many pages in one call (no bodies), as the app.
+     * Pages the app cannot see are simply absent from the result.
+     * @returns {Promise<{id: string, spaceId: string, version?: {createdAt: string}}[]>}
      */
-    async canEditPage(pageId) {
-      const res = await request({ product: 'confluence', as: 'user', path: `/wiki/api/v2/pages/${enc(pageId)}/operations` });
-      if (!res.ok) return false;
-      const body = (await readJson(res)) ?? {};
-      return (body.operations ?? []).some((o) => o?.operation === 'update' && o?.targetType === 'page');
+    async getPageVersions(pageIds, { as = 'app' } = {}) {
+      const ids = [...new Set((pageIds ?? []).map(String))].filter((id) => /^\d+$/.test(id));
+      const out = [];
+      // `id` accepts at most 250 values (verified: 251 gives HTTP 400 "max allowed: 250");
+      // ids the caller cannot see are simply left out of the results.
+      for (let i = 0; i < ids.length; i += PAGE_LIMIT) {
+        const chunk = ids.slice(i, i + PAGE_LIMIT);
+        const path = `/wiki/api/v2/pages?id=${chunk.map(enc).join(',')}&limit=${PAGE_LIMIT}`;
+        const res = await request({ product: 'confluence', as, path });
+        if (!res.ok) throw httpError(res, 'Confluence getPageVersions');
+        const body = (await readJson(res)) ?? {};
+        for (const p of body.results ?? []) out.push({ id: String(p.id), spaceId: p.spaceId, version: p.version });
+      }
+      return out;
     },
 
     /**
-     * Lists current pages in a space (no bodies), following cursor paging.
-     * @returns {Promise<{id: string, title: string, spaceId: string, ownerId?: string, version?: object}[]>}
+     * Leak guard: which of these page ids the CALLING USER can read, using one
+     * as-user bulk GET per 250 ids. Fails closed (empty set) on errors.
+     * @returns {Promise<Set<string>>}
      */
+    async readablePageIds(pageIds) {
+      try {
+        return new Set((await client.getPageVersions(pageIds, { as: 'user' })).map((p) => String(p.id)));
+      } catch {
+        return new Set();
+      }
+    },
+
+    /** One page of spaces, as the app. */
+    async listSpacesPage(cursor) {
+      const path = `/wiki/api/v2/spaces?status=current&limit=${PAGE_LIMIT}` + (cursor ? `&cursor=${enc(cursor)}` : '');
+      const res = await request({ product: 'confluence', path });
+      if (!res.ok) throw httpError(res, 'Confluence listSpaces');
+      const body = (await readJson(res)) ?? {};
+      return {
+        spaces: (body.results ?? []).map((s) => ({ id: String(s.id), key: s.key })),
+        nextCursor: cursorFromNext(body._links?.next),
+      };
+    },
+
+    /** One page of current pages in a space (no bodies). */
+    async listPagesPage(spaceId, cursor, { as = 'app', limit = PAGE_LIMIT } = {}) {
+      const n = Math.max(1, Math.min(PAGE_LIMIT, Number(limit) || PAGE_LIMIT));
+      const path = `/wiki/api/v2/spaces/${enc(spaceId)}/pages?status=current&limit=${n}` + (cursor ? `&cursor=${enc(cursor)}` : '');
+      const res = await request({ product: 'confluence', as, path });
+      if (res.status === 403 || res.status === 404) return { inaccessible: true, pages: [], nextCursor: null };
+      if (!res.ok) throw httpError(res, `Confluence listPages ${spaceId}`);
+      const body = (await readJson(res)) ?? {};
+      return {
+        inaccessible: false,
+        pages: (body.results ?? []).map((p) => ({ id: String(p.id), title: p.title, spaceId: String(p.spaceId ?? spaceId), version: p.version })),
+        nextCursor: cursorFromNext(body._links?.next),
+      };
+    },
+
+    /** All current pages in a space, following cursor paging (capped). */
     async listPagesInSpace(spaceId, { as = 'app', maxPages = 2000 } = {}) {
       const pages = [];
       let cursor = null;
       do {
-        const path =
-          `/wiki/api/v2/spaces/${enc(spaceId)}/pages?status=current&limit=${PAGE_LIMIT}` +
-          (cursor ? `&cursor=${enc(cursor)}` : '');
-        const res = await request({ product: 'confluence', as, path });
-        if (!res.ok) throw new Error(`Confluence listPagesInSpace ${spaceId} failed: HTTP ${res.status}`);
-        const body = (await readJson(res)) ?? {};
-        for (const p of body.results ?? []) {
-          pages.push({ id: p.id, title: p.title, spaceId: p.spaceId, ownerId: p.ownerId, version: p.version });
-        }
-        cursor = cursorFromNext(body._links?.next);
+        const r = await client.listPagesPage(spaceId, cursor, { as });
+        pages.push(...r.pages);
+        cursor = r.nextCursor;
       } while (cursor && pages.length < maxPages);
       return pages.slice(0, maxPages);
     },
+
+    /**
+     * True when the CALLING USER may edit the page. Uses
+     * GET /wiki/api/v2/pages/{id}/operations as the user; editing is
+     * { operation: 'update', targetType: 'page' }.
+     * Docs: https://developer.atlassian.com/cloud/confluence/rest/v2/api-group-operation/
+     */
+    async canEditPage(pageId) {
+      const res = await request({ product: 'confluence', as: 'user', path: `/wiki/api/v2/pages/${enc(pageId)}/operations` });
+      if (!res.ok) return false;
+      return hasOp(await readJson(res), 'update', 'page');
+    },
+
+    /**
+     * True when the CALLING USER is a space admin. Uses
+     * GET /wiki/api/v2/spaces/{id}/operations as the user; admin is
+     * { operation: 'administer', targetType: 'space' } (verified on the dev site).
+     * Docs: https://developer.atlassian.com/cloud/confluence/rest/v2/api-group-operation/
+     */
+    async canAdministerSpace(spaceId) {
+      const res = await request({ product: 'confluence', as: 'user', path: `/wiki/api/v2/spaces/${enc(spaceId)}/operations` });
+      if (!res.ok) return false;
+      return hasOp(await readJson(res), 'administer', 'space');
+    },
   };
+  return client;
 }

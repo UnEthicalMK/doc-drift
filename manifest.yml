@@ -56,9 +56,7 @@ modules:
   consumer:
     - key: doc-drift-scan-consumer
       queue: doc-drift-scan
-      resolver:
-        function: scan-consumer
-        method: scan-page
+      function: scan-consumer
   sql:
     - key: main
       engine: mysql
@@ -69,12 +67,14 @@ modules:
       handler: index.bylineProps
     - key: nightly-scan
       handler: index.nightlyScan
+      timeoutSeconds: 300
     - key: on-confluence-page
       handler: index.onConfluencePage
     - key: on-jira-issue
       handler: index.onJiraIssue
     - key: scan-consumer
       handler: index.scanConsumer
+      timeoutSeconds: 120
     - key: run-migrations
       handler: index.runMigrations
 resources:
@@ -90,6 +90,7 @@ permissions:
   scopes:
     - read:confluence-content.summary
     - read:page:confluence
+    - read:space:confluence
     - read:jira-work
     - read:graph:page:confluence
     - read:graph:user:atlassian
