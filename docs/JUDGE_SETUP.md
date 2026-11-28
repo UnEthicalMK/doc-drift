@@ -5,10 +5,18 @@ without it, only "Broken references" and "Owner gone" can show.
 
 ## 1. Install
 
-1. Open the installation link we shared and pick your site.
-2. The install screen fixes **Confluence** and shows an **unticked "connect to Jira" checkbox**. **Tick it** if your site has Jira.
-   (If you skip it, Doc Drift still works on Confluence alone; the settings page tells you how to connect Jira later.)
-3. Review the permissions and accept. One installation covers both Confluence and Jira.
+**Installation link:** [Install Doc Drift](https://developer.atlassian.com/console/install/33e3ffe8-3d6f-45ca-bb3d-c673eebffdd6?signature=AYABeHazF1%2FypL1bOlyed3nbBNEAAAADAAdhd3Mta21zAEthcm46YXdzOmttczp1cy13ZXN0LTI6NzA5NTg3ODM1MjQzOmtleS83MDVlZDY3MC1mNTdjLTQxYjUtOWY5Yi1lM2YyZGNjMTQ2ZTcAuAECAQB4CxqLTo9l4lqXuFjNim1xJM%2Bp%2F3TVP9xHS2BrU5DRRucBXDz7Ov1Exbq6rwM72jiA6QAAAH4wfAYJKoZIhvcNAQcGoG8wbQIBADBoBgkqhkiG9w0BBwEwHgYJYIZIAWUDBAEuMBEEDHNcsEFaU1LefQhQ4wIBEIA7ZX3eyaqQDHF0nhBBTNqGwS15gy3mOMOe0ORvMsjc47nu2oYiP3VTs9q1q5QUj7WjZ%2FHjHBAdsm78RQ8AB2F3cy1rbXMAS2Fybjphd3M6a21zOmV1LXdlc3QtMTo3MDk1ODc4MzUyNDM6a2V5LzQ2MzBjZTZiLTAwYzMtNGRlMi04NzdiLTYyN2UyMDYwZTVjYwC4AQICAHi9bVMAkme4qVQX1fQHo6ePw3H40A7cGfz7yrmSfBWMXgHQCv%2BI%2FEJ%2F4bhQ3nTLRIOHAAAAfjB8BgkqhkiG9w0BBwagbzBtAgEAMGgGCSqGSIb3DQEHATAeBglghkgBZQMEAS4wEQQM9yQbld8PCXDU3UTcAgEQgDt5%2B5D%2BjGsv8uG8OJEDZPDU25BxscNQJ7V%2BqjsbSSSQpb9pXj%2BGak7PGaP7pchKwil6Xlk4932mbo1TPgAHYXdzLWttcwBLYXJuOmF3czprbXM6dXMtZWFzdC0xOjcwOTU4NzgzNTI0MzprZXkvNmMxMjBiYTAtNGNkNS00OTg1LWI4MmUtNDBhMDQ5NTJjYzU3ALgBAgIAeDYASx0XCjkny4iLV6vz%2BKtEGSGT6kdt0QRpkn6D%2FlVEAfMuSV9xa21y2FJfgYmiDLwAAAB%2BMHwGCSqGSIb3DQEHBqBvMG0CAQAwaAYJKoZIhvcNAQcBMB4GCWCGSAFlAwQBLjARBAz5Pd90i2FckUrrNj4CARCAO%2BJlzzgaq4SaDEdkxPUHsW8VJyvUB2YiU4qxwt9FlP2350W8omefDbsGYYVA0B4b14qHBLhdolAfKsmPAgAAAAAMAAAQAAAAAAAAAAAAAAAAAOoM0eGeNtww1JrhVMPb0Wj%2F%2F%2F%2F%2FAAAAAQAAAAAAAAAAAAAAAQAAADJ4EVG79%2BKUJBqcXKR5Qec9u%2FcaWjk8LRQlQ7zZp%2B%2FxmSM%2FaUW3FfJjXGYgqnRI1h9F1DvqUerC0c2mgiHcOhg1BMA%3D&product=confluence&product=jira)
+
+1. Open the link (sign in to Atlassian if asked). The page shows **doc-drift, by Mukunthan (Independent developer), for
+   Confluence, Jira**, links to the privacy policy, the support contact, and the list of permissions. Click **Get app**.
+2. In the **Install 'doc-drift' by Independent developer** dialog, choose your site under **Select a site to install this
+   app on** (it lists only sites you're an admin of).
+3. **This app will be installed on: Confluence** is fixed. Under **Select any additional Atlassian apps that you would like
+   to connect this app to**, **tick Jira** (it starts unticked). If you skip it, Doc Drift still works on Confluence alone.
+4. Click **Install** and accept the permissions. One installation covers both Confluence and Jira.
+
+Privacy policy and terms: https://gist.github.com/UnEthicalMK/075b73598c3eab16569e72fe7b1462f2 ·
+Support: darkheist6@gmail.com
 
 Notes from our own test install (production 2.0.0 on a fresh Developer site, 28 Nov 2026):
 - The install itself took under 2 minutes; Doc Drift set up its storage on first use with no further steps.
