@@ -1,7 +1,7 @@
 import Resolver from '@forge/resolver';
 import { realDeps } from './deps.js';
 import { scanPage } from './scan/index.js';
-import { getStatus, markStillAccurate, undoStillAccurate, getIssueDrift } from './actions.js';
+import { getStatus, markStillAccurate, undoStillAccurate, getIssueDrift, getRelated } from './actions.js';
 import { getDashboard, scanSpaceNow, scanBatchAsUser } from './scan/auto.js';
 import { getSettings } from './settings.js';
 import { loadDemo, removeDemo } from './demo.js';
@@ -10,6 +10,9 @@ const resolver = new Resolver();
 
 /** Stored result for the current page (byline dialog), or a plain status elsewhere. */
 resolver.define('getStatus', (req) => getStatus(req, realDeps()));
+
+/** Evidence dialog: who can fix this page and which linked pages may also be affected (Teamwork Graph). */
+resolver.define('getRelated', (req) => getRelated(req, realDeps()));
 
 /** Jira issue panel: drift of the Confluence pages tied to this issue. */
 resolver.define('getIssueDrift', (req) => getIssueDrift(req, realDeps()));

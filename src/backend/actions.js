@@ -9,6 +9,7 @@
 // - the evidence id must exist in the stored evidence for that page.
 import { finaliseEvidence } from './signals/score.js';
 import { pageIdFromGlobalId } from './scan/snapshot.js';
+import { ownerActiveFrom } from './scan/signals.js';
 
 export class ActionError extends Error {
   constructor(code, message) {
@@ -123,4 +124,96 @@ export async function getIssueDrift({ context }, { confluence, jira, store }) {
   }
   pages.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
   return { status: 'ok', issueKey: key, pages };
+}
+
+const MAX_PEOPLE = 8;
+const MAX_TEAM_LOOKUPS = 4;
+const MAX_RELATED_PAGES = 20;
+
+/**
+ * Evidence dialog: "Who can fix this" and "Linked pages that may also be affected".
+ * People come from Teamwork Graph (page owners, creator, contributors), as the viewer;
+ * if it has nothing, the page owner Doc Drift stored. Active/inactive comes from
+ * Confluence users-bulk (status only). Only account ids are returned; the UI shows
+ * names with <User>. Nothing here is stored.
+ * Linked pages: Teamwork Graph's linked pages plus Doc Drift's own link records, then
+ * only pages the viewer can read (checked as the viewer), with their stored badge.
+ */
+export async function getRelated({ context }, { confluence, store, graph }) {
+  const pageId = pageIdFrom(context);
+  if (!pageId) return { status: 'no-page' };
+  const cloudId = context?.cloudId ?? null;
+  const safe = async (fn, fallback) => {
+    try {
+      return await fn();
+    } catch {
+      return fallback;
+    }
+  };
+
+  // ---- people ----
+  const roles = new Map();
+  let peopleSource = null;
+  if (graph && cloudId) {
+    const tw = await safe(() => graph.pagePeople(cloudId, pageId), null);
+    for (const a of tw?.owners ?? []) roles.set(a, 'owner');
+    if (tw?.creator && !roles.has(tw.creator)) roles.set(tw.creator, 'creator');
+    for (const a of tw?.contributors ?? []) if (!roles.has(a)) roles.set(a, 'contributor');
+    if (roles.size) peopleSource = 'teamwork-graph';
+  }
+  if (!roles.size) {
+    const owner = await safe(() => store.pageOwnerId(pageId), null);
+    if (owner) {
+      roles.set(owner, 'owner');
+      peopleSource = 'doc-drift';
+    }
+  }
+  const ids = [...roles.keys()].slice(0, MAX_PEOPLE);
+  const statuses = ids.length ? await safe(() => confluence.getUserStatuses(ids), new Map()) : new Map();
+  const people = [];
+  for (const [i, accountId] of ids.entries()) {
+    const teams = graph && i < MAX_TEAM_LOOKUPS ? await safe(() => graph.userTeams(accountId), []) : [];
+    people.push({ accountId, role: roles.get(accountId), active: ownerActiveFrom(statuses.get(accountId)), teams });
+  }
+
+  // ---- linked pages ----
+  const sources = new Map(); // pageId -> Set of sources
+  const add = (id, src) => {
+    if (String(id) === String(pageId)) return;
+    if (!sources.has(String(id))) sources.set(String(id), new Set());
+    sources.get(String(id)).add(src);
+  };
+  let graphLinks = 0;
+  if (graph && cloudId) {
+    const r = await safe(() => graph.linkedPageIds(cloudId, pageId), { ids: [] });
+    for (const id of r.ids) add(id, 'teamwork-graph');
+    graphLinks = r.ids.length;
+  }
+  const own = await safe(() => store.linkedPageIds(pageId), { outbound: [], inbound: [] });
+  for (const id of own.outbound) add(id, 'doc-drift');
+  for (const id of own.inbound) add(id, 'doc-drift');
+  const candidates = [...sources.keys()].slice(0, MAX_RELATED_PAGES);
+  const titles = candidates.length ? await safe(() => confluence.readablePageTitles(candidates), new Map()) : new Map();
+  const linked = [];
+  for (const id of candidates) {
+    if (!titles.has(id)) continue; // the viewer can't read it: leave it out entirely
+    const r = await safe(() => store.getPageResult(id), null);
+    linked.push({
+      pageId: id,
+      title: titles.get(id) ?? r?.title ?? null,
+      label: r ? r.label : 'Not scanned yet',
+      colour: r ? r.colour : null,
+      score: r ? r.score : null,
+      fromGraph: sources.get(id).has('teamwork-graph'),
+    });
+  }
+  linked.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+
+  return {
+    status: 'ok',
+    people,
+    peopleSource,
+    linked,
+    linkedSource: graphLinks ? 'teamwork-graph' : linked.length ? 'doc-drift' : null,
+  };
 }

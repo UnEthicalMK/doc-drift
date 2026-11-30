@@ -35,6 +35,7 @@ export function memoryStore({ now = () => new Date('2026-11-25T19:00:00.000Z') }
   const evidence = new Map();
   const confirmations = new Map(); // pageId -> Map(evidenceId -> {accountId, confirmedAt})
   const links = new Map();
+  const ownerIds = new Map();
   const confMap = (pageId) => {
     if (!confirmations.has(String(pageId))) confirmations.set(String(pageId), new Map());
     return confirmations.get(String(pageId));
@@ -52,6 +53,7 @@ export function memoryStore({ now = () => new Date('2026-11-25T19:00:00.000Z') }
         pageId: String(page.id), spaceId: page.spaceId, title: page.title, score, colour, label, blastRadius, ignored,
         lastEditedAt: page.lastEditedAt, scannedAt: now().toISOString(),
       });
+      ownerIds.set(String(page.id), page.ownerId ?? page.authorId ?? null);
       evidence.set(String(page.id), (result.allEvidence ?? [...result.evidence, ...result.suppressed]).map((e) => ({ ...e })));
       links.set(String(page.id), pageLinks);
     },
@@ -131,6 +133,15 @@ export function memoryStore({ now = () => new Date('2026-11-25T19:00:00.000Z') }
     },
     async getConfirmationDetails(pageId) {
       return [...confMap(pageId)].map(([evidenceId, c]) => ({ evidenceId, ...c }));
+    },
+    async linkedPageIds(pageId) {
+      const id = String(pageId);
+      const outbound = (links.get(id)?.pages ?? []).map((p) => String(p.id ?? '')).filter((t) => /^\d+$/.test(t) && t !== id);
+      const inbound = [...links].filter(([from, l]) => from !== id && (l?.pages ?? []).some((p) => String(p.id) === id)).map(([from]) => from);
+      return { outbound, inbound };
+    },
+    async pageOwnerId(pageId) {
+      return ownerIds.get(String(pageId)) ?? null;
     },
     async countInboundLinks(pageId, title) {
       let n = 0;

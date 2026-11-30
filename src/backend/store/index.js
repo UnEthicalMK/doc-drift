@@ -407,6 +407,27 @@ export function createStore({ sql = defaultSql, migrationRunner = defaultRunner,
       }
     },
 
+    /** Page ids this page links to, and page ids that link to it, from our own links table (ids only). */
+    async linkedPageIds(pageId, { limit = 50 } = {}) {
+      await store.ensureSchema();
+      const id = String(pageId);
+      const n = Math.max(1, Math.min(200, Number(limit) || 50));
+      const out = (await run(`SELECT target_id FROM links WHERE page_id = ? AND target_kind = 'page' LIMIT ${n}`, id)).rows ?? [];
+      const inb = (await run(`SELECT DISTINCT page_id FROM links WHERE target_kind = 'page' AND target_id = ? AND page_id <> ? LIMIT ${n}`, id, id)).rows ?? [];
+      const numeric = (v) => /^\d+$/.test(String(v));
+      return {
+        outbound: out.map((r) => String(r.target_id)).filter(numeric).filter((t) => t !== id),
+        inbound: inb.map((r) => String(r.page_id)),
+      };
+    },
+
+    /** Stored owner account id of a page (null if unknown). */
+    async pageOwnerId(pageId) {
+      await store.ensureSchema();
+      const rows = (await run('SELECT owner_account_id FROM pages WHERE page_id = ?', String(pageId))).rows ?? [];
+      return rows[0]?.owner_account_id ?? null;
+    },
+
     /** Number of other pages linking to this one (by id or by title). */
     async countInboundLinks(pageId, title) {
       await store.ensureSchema();

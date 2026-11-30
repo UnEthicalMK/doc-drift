@@ -50,7 +50,7 @@ export function createConfluenceClient({ request }) {
         const res = await request({ product: 'confluence', as, path });
         if (!res.ok) throw httpError(res, 'Confluence getPageVersions');
         const body = (await readJson(res)) ?? {};
-        for (const p of body.results ?? []) out.push({ id: String(p.id), spaceId: p.spaceId, version: p.version });
+        for (const p of body.results ?? []) out.push({ id: String(p.id), spaceId: p.spaceId, title: p.title ?? null, version: p.version });
       }
       return out;
     },
@@ -60,6 +60,15 @@ export function createConfluenceClient({ request }) {
      * as-user bulk GET per 250 ids. Fails closed (empty set) on errors.
      * @returns {Promise<Set<string>>}
      */
+    /** Map of page id -> title for the pages the CALLING USER can read (unknown or hidden ids are left out). */
+    async readablePageTitles(pageIds) {
+      try {
+        return new Map((await client.getPageVersions(pageIds, { as: 'user' })).map((p) => [String(p.id), p.title ?? null]));
+      } catch {
+        return new Map();
+      }
+    },
+
     async readablePageIds(pageIds) {
       try {
         return new Set((await client.getPageVersions(pageIds, { as: 'user' })).map((p) => String(p.id)));

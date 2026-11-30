@@ -9,6 +9,7 @@ import ForgeReconciler, {
   SectionMessage,
   Spinner,
   User,
+  Link,
   useProductContext,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
@@ -22,11 +23,15 @@ const App = () => {
   const [data, setData] = useState(null);
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
+  const [related, setRelated] = useState(null);
 
   useEffect(() => {
     invoke('getStatus')
       .then(setData)
       .catch((e) => setError(String(e?.message ?? e)));
+    invoke('getRelated')
+      .then(setRelated)
+      .catch(() => setRelated({ status: 'error' }));
   }, []);
 
   const call = async (name, payload, key) => {
@@ -103,9 +108,59 @@ const App = () => {
         </SectionMessage>
       )}
       {data?.warnings?.length ? <Text>Notes: {data.warnings.join(', ')}</Text> : null}
+      <Related related={related} />
       <Button onClick={() => call('rescanPage', undefined, 'rescan')} isDisabled={busy !== null}>
         {busy === 'rescan' ? 'Scanning...' : 'Rescan now'}
       </Button>
+    </Stack>
+  );
+};
+
+const ROLE = { owner: 'Owner', creator: 'Created it', contributor: 'Contributor' };
+
+const Related = ({ related }) => {
+  if (!related) return <Spinner label="Loading people and linked pages" />;
+  if (related.status !== 'ok') return <Text>Couldn't load people and linked pages right now.</Text>;
+  return (
+    <Stack space="space.100">
+      <Heading size="xsmall">Who can fix this</Heading>
+      {related.people.length ? (
+        related.people.map((p) => (
+          <Inline key={p.accountId} space="space.075" alignBlock="center">
+            <User accountId={p.accountId} />
+            <Text>{ROLE[p.role] ?? p.role}</Text>
+            {p.active === false ? <Lozenge appearance="removed">Account deactivated</Lozenge> : null}
+            {p.teams?.length ? <Text>Teams: {p.teams.join(', ')}</Text> : null}
+          </Inline>
+        ))
+      ) : (
+        <Text>Teamwork Graph has no owner or contributors for this page, and Doc Drift has no owner on record.</Text>
+      )}
+      <Text>
+        {related.peopleSource === 'teamwork-graph'
+          ? 'From Teamwork Graph: page owners, creator and contributors you can see.'
+          : related.peopleSource === 'doc-drift'
+            ? "Teamwork Graph had nothing for this page (common for older content), so this is the owner Doc Drift recorded."
+            : ''}
+      </Text>
+      <Heading size="xsmall">Linked pages that may also be affected</Heading>
+      {related.linked.length ? (
+        related.linked.map((p) => (
+          <Inline key={p.pageId} space="space.075" alignBlock="center">
+            <Link href={`/wiki/pages/viewpage.action?pageId=${p.pageId}`}>{p.title ?? `Page ${p.pageId}`}</Link>
+            <Lozenge appearance={APPEARANCE[p.colour] ?? 'default'}>{p.label}</Lozenge>
+          </Inline>
+        ))
+      ) : (
+        <Text>No linked pages that you can see.</Text>
+      )}
+      {related.linked.length ? (
+        <Text>
+          {related.linkedSource === 'teamwork-graph'
+            ? "From Teamwork Graph's linked pages, plus links Doc Drift found while scanning."
+            : "Teamwork Graph had no linked pages for this one, so these come from links Doc Drift found while scanning."}
+        </Text>
+      ) : null}
     </Stack>
   );
 };
