@@ -13,14 +13,17 @@ without it, only "Broken references" and "Owner gone" can show.
    app on** (it lists only sites you're an admin of).
 3. **This app will be installed on: Confluence** is fixed. Under **Select any additional Atlassian apps that you would like
    to connect this app to**, **tick Jira** (it starts unticked). If you skip it, Doc Drift still works on Confluence alone.
-4. Click **Install** and accept the permissions. One installation covers both Confluence and Jira.
+4. Click **Install**. There is no separate consent screen: the permissions are the list on the first page. Each app
+   shows "Installing…", then "Installation successful" (on our test, about 1 minute for Confluence and another 35
+   seconds for Jira). One installation covers both Confluence and Jira.
 
 Privacy policy and terms: https://gist.github.com/UnEthicalMK/075b73598c3eab16569e72fe7b1462f2 ·
 Support: darkheist6@gmail.com
 
-Notes from our own test install (production 2.0.0 on a fresh Developer site, 28 Nov 2026):
-- The install itself took under 2 minutes; Doc Drift set up its storage on first use with no further steps.
-- On that site, Doc Drift could read every space straight away (background scans: 4 of 4 pages read, 0 unreadable).
+Notes from our own test install through this link (production 2.5.0 on a Developer site, 28 Nov 2026):
+- The install took about 1 minute 40 seconds; Doc Drift set up its storage on first use with no further steps.
+- Doc Drift could read every space straight away. Its first nightly run, a few hours after install, scanned every
+  page on the site (12 of 12, 0 unreadable). Use **Scan this space now** if you don't want to wait.
 
 ## 2. Check it is running
 
@@ -73,6 +76,13 @@ The badges appear within about a minute (background scan). Doc Drift gets the Ad
 
 **Remove demo data** deletes only what Doc Drift created: the demo space, its pages and the demo issues.
 
+### If a "Doc Drift demo" space is already there
+
+**Load demo data** refuses to touch a DOCDRIFT space this installation didn't create, for example one left from an
+earlier install. Its pages are still a working demo: open **Space apps → Doc Drift** in that space and click **Scan this
+space now** (5 of 5 pages in a few seconds on our test). To start over instead, delete that space and the old demo
+issues in Confluence and Jira, then load the demo again.
+
 ### If the project list says "No options"
 
 Your Jira has no projects yet. The settings page says so. Create a project in Jira (any type; add a Jira Service Management
@@ -94,3 +104,7 @@ For scanned pages: page id, space id, page title, owner account id, last-edit ti
 (issue keys, statuses, dates, linked page ids or titles); which pages link to which issues and pages; and who clicked
 "Still accurate" (account id and time). Never page bodies, names or emails. Nothing leaves Atlassian: Doc Drift runs on
 Atlassian's Forge platform and makes no calls outside it.
+
+**Uninstalling deletes everything Doc Drift stored** (scores, evidence, confirmations, scan history). Reinstalling
+starts from an empty store; pages show "Doc Drift: not scanned" until they are scanned again. Content Doc Drift created
+with "Load demo data" (the demo space, pages and issues) stays in Confluence and Jira until you delete it.
