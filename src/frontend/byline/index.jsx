@@ -126,12 +126,14 @@ const Related = ({ related }) => {
       <Heading size="xsmall">Who can fix this</Heading>
       {related.people.length ? (
         related.people.map((p) => (
-          <Inline key={p.accountId} space="space.075" alignBlock="center">
-            <User accountId={p.accountId} />
-            <Text>{ROLE[p.role] ?? p.role}</Text>
-            {p.active === false ? <Lozenge appearance="removed">Account deactivated</Lozenge> : null}
+          <Stack key={p.accountId} space="space.050">
+            <Inline space="space.075" alignBlock="center">
+              <User accountId={p.accountId} />
+              <Lozenge>{ROLE[p.role] ?? p.role}</Lozenge>
+              {p.active === false ? <Lozenge appearance="removed">Account deactivated</Lozenge> : null}
+            </Inline>
             {p.teams?.length ? <Text>Teams: {p.teams.join(', ')}</Text> : null}
-          </Inline>
+          </Stack>
         ))
       ) : (
         <Text>Teamwork Graph has no owner or contributors for this page, and Doc Drift has no owner on record.</Text>
