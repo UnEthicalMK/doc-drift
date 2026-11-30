@@ -29,6 +29,14 @@ Notes from our own test install through this link (production 2.5.0 on a Develop
 
 - **Any Confluence page:** under the title you'll see **"Doc Drift: not scanned"**. Click it, then **Rescan now**.
   The badge becomes green ("No drift found"), amber ("Check: N reasons") or red ("Drifted: N reasons"), with the evidence for each reason.
+- **In the same dialog, from Teamwork Graph:**
+  - **Who can fix this:** the page's owner, creator and contributors (Teamwork Graph curated queries
+    `confluencePageOwners`, `confluencePageCreator`, `confluencePageContributors`), each with their teams
+    (`atlassianUserInTeams`) and an "Account deactivated" label if Confluence reports the account closed.
+  - **Linked pages that may also be affected:** pages this one links to (`confluencePageLinkedConfluencePages`) plus links
+    Doc Drift found while scanning, each with its badge. Only pages you can read are listed.
+  - Everything is fetched as you, when the dialog opens, and nothing is stored. If Teamwork Graph has nothing for a page
+    (common for older content), the dialog says so and falls back to what Doc Drift recorded.
 - **Space dashboard:** in a space's sidebar, **Space apps → Doc Drift**. Shows every scanned page with status, score and how many
   pages link to it. **Scan this space now** scans the whole space in the background (a few seconds for a small space).
 - **Jira issue:** open an issue mentioned on a page (or an incident linking a page), click the **Doc Drift** app icon under
@@ -66,8 +74,11 @@ It creates a **"Doc Drift demo"** space (key DOCDRIFT) with four pages, and thre
 |---|---|---|
 | Payments rollback runbook | red, 30 | its tracking issue moved to Done after the page was last edited |
 | On-call escalation guide | amber, 25 | an incident linked the page after its last edit |
-| Checkout integration notes | amber, 20 | links to an issue that was deleted and to a page that doesn't exist |
+| Checkout integration notes | amber, 20 | links to an issue that was deleted and to a page that doesn't exist (it also links to the runbook, which is fine) |
 | Team onboarding checklist | green | nothing has changed |
+
+Open the checkout notes' Doc Drift dialog: **Who can fix this** shows the page owner and their teams, and **Linked pages
+that may also be affected** lists the runbook with its red badge, both from Teamwork Graph.
 
 Open DDD-1 (or the incident) in Jira and click the Doc Drift app icon to see the same drift from the Jira side.
 
