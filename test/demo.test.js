@@ -105,7 +105,12 @@ describe('Load demo data', () => {
     assert.deepEqual(extractStorageLinks(pages[0][4]).issueKeys, ['PLAT-1']); // runbook -> issue A
     const checkout = extractStorageLinks(pages[2][4]);
     assert.deepEqual(checkout.issueKeys, ['PLAT-2']); // checkout -> issue C (deleted later)
-    assert.deepEqual(checkout.pages, [{ title: DEAD_TITLE, source: 'ac-link' }]);
+    assert.deepEqual(checkout.pages, [
+      { title: DEAD_TITLE, source: 'ac-link' },
+      { title: DEMO_PAGES.runbook, source: 'ac-link' }, // working link -> "Linked pages" in the dialog
+    ]);
+    assert.deepEqual(extractStorageLinks(pages[0][4]).pages, []); // runbook links nowhere (its badge is edit-time based)
+    assert.deepEqual(extractStorageLinks(pages[1][4]).pages, []); // nor does the escalation guide
     assert.deepEqual(extractStorageLinks(pages[3][4]).issueKeys, []); // onboarding: green
     // A moved to Done, incident is a real incident type in ITS, linked by globalId, C deleted
     assert.deepEqual(d.log.find((l) => l[0] === 'transitionToDone'), ['transitionToDone', 'PLAT-1']);

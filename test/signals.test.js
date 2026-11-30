@@ -83,6 +83,15 @@ describe('Broken references', () => {
     ]);
   });
 
+  test('demo checkout page: a working link next to a dead one keeps it at 20 (two broken refs, not three)', async () => {
+    const deps = fakes({ titles: { 'Checkout architecture (retired)': false, 'Payments rollback runbook': true } });
+    const body = macro('PLAT-2') + titleLink('Checkout architecture (retired)') + titleLink('Payments rollback runbook');
+    const r = await scoreOne(page(1, body), deps);
+    assert.equal(r.score, 20);
+    assert.equal(r.colour, 'amber');
+    assert.deepEqual(r.evidence.map((e) => e.signal).sort(), ['broken-reference', 'broken-reference']);
+  });
+
   test('links to pages in another space are not checked (unknown, never broken)', async () => {
     const deps = fakes({ titles: { Elsewhere: false } });
     const r = await scoreOne(page(1, titleLink('Elsewhere', 'OTHER')), deps);

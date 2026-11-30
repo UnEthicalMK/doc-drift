@@ -114,7 +114,11 @@ export async function loadDemo({ context, payload }, deps) {
     escalation: p('Page the on-call engineer, then the payments lead. Escalate to the incident manager after 30 minutes.'),
     checkout:
       p(`Integration uses the v1 checkout API: ${jiraMacro(c.issueC.key)}`) +
-      p(`Background: <ac:link><ri:page ri:content-title="${DEAD_TITLE}" /><ac:link-body>${DEAD_TITLE}</ac:link-body></ac:link>`),
+      p(`Background: <ac:link><ri:page ri:content-title="${DEAD_TITLE}" /><ac:link-body>${DEAD_TITLE}</ac:link-body></ac:link>`) +
+      // A working link to the runbook, so the dialog's "Linked pages that may also be affected" has
+      // something to show. Only this page links: editing the runbook or escalation guide would reset
+      // their time-based badges, and broken references here don't depend on edit times.
+      p(`Rollback steps: <ac:link><ri:page ri:content-title="${DEMO_PAGES.runbook}" /><ac:link-body>${DEMO_PAGES.runbook}</ac:link-body></ac:link>`),
     onboarding: p('Welcome! Read the team handbook, set up your laptop, and join the stand-up.'),
   };
   c.pages = c.pages ?? {};
