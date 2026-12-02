@@ -146,8 +146,8 @@ describe('savePageResult', () => {
 describe('reads', () => {
   test('getPageResult maps rows, splits active and confirmed evidence, keeps who/when', async () => {
     const sql = fakeSql(({ query }) => {
-      if (query.startsWith('SELECT * FROM pages')) {
-        return [{ page_id: '1', space_id: '9', title: 'T', score: '30', colour: 'red', label: 'Drifted: 1 reason', blast_radius: '2', ignored: 0, scanned_at: 's', last_edited_at: 'e' }];
+      if (query.startsWith('SELECT p.*,')) {
+        return [{ page_id: '1', space_id: '9', title: 'T', score: '30', colour: 'red', label: 'Drifted: 1 reason', blast_radius: '0', linked_from: '2', ignored: 0, scanned_at: 's', last_edited_at: 'e' }];
       }
       if (query.startsWith('SELECT evidence_id, confirmed_by')) {
         return [{ evidence_id: 'incident:INC-1', confirmed_by: '712020:o', confirmed_at: '2026-11-25T19:00:00.000Z' }];
@@ -184,8 +184,20 @@ describe('reads', () => {
   test('listSpaceResults ranks by score then blast radius and clamps the limit', async () => {
     const sql = fakeSql(() => []);
     await createStore({ sql, migrationRunner: fakeRunner() }).listSpaceResults('9', { limit: 99999 });
-    assert.match(sql.statements[0].query, /ORDER BY score DESC, blast_radius DESC, page_id LIMIT 500$/);
+    assert.match(sql.statements[0].query, /ORDER BY p\.score DESC, linked_from DESC, p\.page_id LIMIT 500$/);
     assert.deepEqual(sql.statements[0].params, ['9']);
+  });
+
+  test('"Linked from" is counted live from the links table, by id or title, excluding self-links', async () => {
+    const sql = fakeSql(({ query }) => (/FROM pages p/.test(query) ? [{ page_id: '1', title: 'Runbook', score: '30', colour: 'red', label: 'x', linked_from: '1', scanned_at: 's' }] : []));
+    const store = createStore({ sql, migrationRunner: fakeRunner() });
+    const [row] = await store.listSpaceResults('9');
+    assert.equal(row.blastRadius, 1);
+    const q = sql.statements.find((s) => /FROM pages p/.test(s.query)).query;
+    assert.match(q, /FROM links l WHERE l\.target_kind = 'page'/);
+    assert.match(q, /l\.target_id = p\.page_id OR l\.target_id = CONCAT\('title:', LOWER\(TRIM\(p\.title\)\)\)/);
+    assert.match(q, /l\.page_id <> p\.page_id/);
+    assert.equal(pageTitleTarget('  Payments Rollback Runbook '), 'title:payments rollback runbook');
   });
 
   test('countInboundLinks matches by id or by title, excluding self-links', async () => {

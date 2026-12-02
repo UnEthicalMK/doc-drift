@@ -100,6 +100,11 @@ const RUN_COUNTERS = ['queued', 'scanned', 'skipped', 'unreadable', 'failed', 'r
 /** Link targets for pages are stored by id, or by title when only a title is known. */
 export const pageTitleTarget = (title) => `title:${String(title).trim().toLowerCase()}`;
 
+// Live "Linked from" for pages row p: other pages linking to it by id or by title (as pageTitleTarget
+// stores it). Counted when read, so a link added on another page after this page was scanned still counts.
+export const LINKED_FROM_SQL = `(SELECT COUNT(DISTINCT l.page_id) FROM links l WHERE l.target_kind = 'page'
+  AND (l.target_id = p.page_id OR l.target_id = CONCAT('title:', LOWER(TRIM(p.title)))) AND l.page_id <> p.page_id)`;
+
 const toLinkRows = (pageId, links) => {
   const rows = new Map();
   for (const key of links?.issueKeys ?? []) rows.set(`issue|${key}`, ['issue', key]);
@@ -201,7 +206,7 @@ export function createStore({ sql = defaultSql, migrationRunner = defaultRunner,
      */
     async getPageResult(pageId) {
       await store.ensureSchema();
-      const pages = (await run('SELECT * FROM pages WHERE page_id = ?', String(pageId))).rows ?? [];
+      const pages = (await run(`SELECT p.*, ${LINKED_FROM_SQL} AS linked_from FROM pages p WHERE p.page_id = ?`, String(pageId))).rows ?? [];
       if (pages.length === 0) return null;
       const p = pages[0];
       const [all, confirmations] = await Promise.all([store.getStoredEvidence(pageId), store.getConfirmationDetails(pageId)]);
@@ -214,7 +219,7 @@ export function createStore({ sql = defaultSql, migrationRunner = defaultRunner,
         score: Number(p.score),
         colour: p.colour,
         label: p.label,
-        blastRadius: Number(p.blast_radius),
+        blastRadius: Number(p.linked_from ?? p.blast_radius ?? 0),
         ignored: Boolean(Number(p.ignored)),
         scannedAt: p.scanned_at,
         lastEditedAt: p.last_edited_at,
@@ -233,14 +238,14 @@ export function createStore({ sql = defaultSql, migrationRunner = defaultRunner,
       await run('UPDATE pages SET score = ?, colour = ?, label = ? WHERE page_id = ?', score, colour, label, String(pageId));
     },
 
-    /** Pages in a space, ranked by score then blast radius. */
+    /** Pages in a space, ranked by score then blast radius (live "Linked from" count). */
     async listSpaceResults(spaceId, { limit = 100 } = {}) {
       await store.ensureSchema();
       const n = Math.max(1, Math.min(500, Number(limit) || 100));
       const rows =
         (await run(
-          `SELECT page_id, title, score, colour, label, blast_radius, scanned_at FROM pages
-           WHERE space_id = ? ORDER BY score DESC, blast_radius DESC, page_id LIMIT ${n}`,
+          `SELECT p.page_id, p.title, p.score, p.colour, p.label, ${LINKED_FROM_SQL} AS linked_from, p.scanned_at FROM pages p
+           WHERE p.space_id = ? ORDER BY p.score DESC, linked_from DESC, p.page_id LIMIT ${n}`,
           String(spaceId)
         )).rows ?? [];
       return rows.map((r) => ({
@@ -249,7 +254,7 @@ export function createStore({ sql = defaultSql, migrationRunner = defaultRunner,
         score: Number(r.score),
         colour: r.colour,
         label: r.label,
-        blastRadius: Number(r.blast_radius),
+        blastRadius: Number(r.linked_from ?? 0),
         scannedAt: r.scanned_at,
       }));
     },
